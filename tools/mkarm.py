@@ -242,8 +242,8 @@ def main():
     header = armres.Header.unpack(image)
     in_code = any(location & armres.RELOCATION_IN_CODE for location, _ in armres.relocations(image, header))
     if (header.chunk_count > 1 or in_code) and header.image_size > armres.MAXIMUM_FEATURE_SIZE:
-        sys.stderr.write("%s: warning: the loader copies this %d byte image into feature memory, which Palm OS documents "
-                         "as limited to %d bytes per chunk\n" % (arguments.output, header.image_size,
+        sys.stderr.write("%s: warning: this %d byte image is over the %d bytes Palm OS documents for a feature memory "
+                         "chunk, so it may be copied into the dynamic heap instead\n" % (arguments.output, header.image_size,
                                                                   armres.MAXIMUM_FEATURE_SIZE))
     if not arguments.quiet:
         print(armres.describe(image))

@@ -9,6 +9,9 @@
 #define GRIMPALM_CODE_FEATURE 0x6770
 #define GRIMPALM_FLAG_STARTUP_ALERTS 0x00000001u
 #define GRIMPALM_STARTUP_ALERT 1002
+#define GRIMPALM_CODE_IN_PLACE 0
+#define GRIMPALM_CODE_IN_FEATURE 1
+#define GRIMPALM_CODE_IN_HEAP 2
 
 #define GRIMPALM_CONTEXT_EMULATION_STATE 0
 #define GRIMPALM_CONTEXT_CALL_68K 4
@@ -57,7 +60,7 @@ typedef struct grimpalm_context {
     uint16_t launch_command;
     void *launch_parameters;
     uint16_t launch_flags;
-    uint16_t code_in_feature;
+    uint16_t code_location;
     uint32_t image_flags;
     uint32_t creator;
     uint32_t trampoline_return;

@@ -57,6 +57,14 @@ uint32_t grimpalm_library_trap(uint16_t trap, const grimpalm_arguments *argument
     return grimpalm_selector_trap(trap, 0, arguments);
 }
 
+uint16_t grimpalm_code_location(void) {
+    return __grimpalm_context.code_location;
+}
+
+uint16_t grimpalm_memory_owner(void) {
+    return __grimpalm_context.memory_owner;
+}
+
 uint16_t grimpalm_launch_command(void) {
     return __grimpalm_context.launch_command;
 }

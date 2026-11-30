@@ -319,6 +319,20 @@ class FakePalmTests(unittest.TestCase):
             self.assertEqual(fake.run(command), expected)
             self.assertFalse(fake.features)
 
+    def test_large_image_falls_back_to_the_heap(self):
+        database, header = self.package(4096)
+        image = database.resource("ARMC", 1).data
+        for large_features, location in ((False, 2), (True, 1)):
+            fake = fakepalm.FakePalm(database, large_features=large_features)
+            original = fakepalm.MAXIMUM_FEATURE_CHUNK
+            fakepalm.MAXIMUM_FEATURE_CHUNK = 8192
+            try:
+                self.assertEqual(fake.run(0), 117)
+            finally:
+                fakepalm.MAXIMUM_FEATURE_CHUNK = original
+            self.assertEqual(fake.feature_allocations, 1 if large_features else 0)
+        self.assertGreater(header.image_size, 8192)
+
     def test_through_the_launcher(self):
         database, _ = self.package(4096)
         fake = fakepalm.FakePalm(database)

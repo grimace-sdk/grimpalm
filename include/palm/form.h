@@ -9,6 +9,7 @@ extern "C" {
 
 #define frmDIAPolicyStayOpen 0
 #define frmDIAPolicyCustom 1
+#define grimpalmMessageAlert 1003
 
 FormType *FrmNewForm(UInt16 formID, const Char *titleStrP, Coord x, Coord y, Coord width, Coord height,
                      Boolean modal, UInt16 defaultButton, UInt16 helpRscID, UInt16 menuRscID);

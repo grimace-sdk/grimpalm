@@ -166,6 +166,27 @@ Err WinSetConstraintsSize(WinHandle winHandle, Coord minH, Coord prefH, Coord ma
     return (Err)grimpalm_selector_trap(sysTrapPinsDispatch, pinWinSetConstraintsSize, &arguments);
 }
 
+BitmapType *BmpCreate(Coord width, Coord height, UInt8 depth, void *colorTableP, UInt16 *errorP) {
+    UInt8 error[2] = {0};
+    grimpalm_arguments arguments = {0};
+    grimpalm_push16(&arguments, (UInt16)width);
+    grimpalm_push16(&arguments, (UInt16)height);
+    grimpalm_push8(&arguments, depth);
+    grimpalm_push_pointer(&arguments, colorTableP);
+    grimpalm_push_pointer(&arguments, error);
+    BitmapType *bitmap = (BitmapType *)grimpalm_trap_pointer(sysTrapBmpCreate, &arguments);
+    if (errorP) {
+        *errorP = grimpalm_read16(error);
+    }
+    return bitmap;
+}
+
+Err BmpDelete(BitmapType *bitmapP) {
+    grimpalm_arguments arguments = {0};
+    grimpalm_push_pointer(&arguments, bitmapP);
+    return (Err)grimpalm_trap(sysTrapBmpDelete, &arguments);
+}
+
 void *BmpGetBits(BitmapType *bitmapP) {
     grimpalm_arguments arguments = {0};
     grimpalm_push_pointer(&arguments, bitmapP);

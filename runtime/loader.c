@@ -202,36 +202,66 @@ LOADER static void release_chunk(const system_access *system, void *handle) {
     call_trap(system, TRAP_DM_RELEASE_RESOURCE, arguments, 4);
 }
 
-LOADER static uint8_t *gather_chunks(const system_access *system, const grimpalm_image_header *header,
-                                     const uint8_t *data_block, uint16_t owner) {
+LOADER static uint8_t *allocate_feature(const system_access *system, const grimpalm_image_header *header) {
     uint8_t arguments[14];
     uint8_t block_pointer[4];
-    uint8_t *buffer = allocate(system, header->chunk_size, owner);
-    if (!buffer) {
-        return 0;
-    }
     free_code_feature(system, header->creator);
     put32(arguments, header->creator);
     put16(arguments + 4, GRIMPALM_CODE_FEATURE);
     put32(arguments + 6, header->image_size);
     put32(arguments + 10, (uint32_t)block_pointer);
     if (call_trap(system, TRAP_FTR_PTR_NEW, arguments, 14) & 0xFFFF) {
-        free_chunk(system, buffer);
         return 0;
     }
-    uint8_t *block = (uint8_t *)get32(block_pointer);
+    return (uint8_t *)get32(block_pointer);
+}
+
+LOADER static uint32_t evict_data_cache(const system_access *system, const grimpalm_image_header *header) {
+    uint32_t sum = 0;
+    for (uint32_t chunk = 0; chunk < header->chunk_count; chunk++) {
+        void *handle;
+        const uint8_t *source = lock_chunk(system, header, chunk, &handle);
+        if (source) {
+            sum += read_through(source, chunk_length(header, chunk, header->image_size));
+            release_chunk(system, handle);
+        }
+    }
+    return sum;
+}
+
+LOADER static uint32_t copy_chunks(const system_access *system, const grimpalm_image_header *header, uint8_t *block,
+                                   int storage) {
     uint32_t error = 0;
     for (uint32_t chunk = 0; chunk < header->chunk_count && !error; chunk++) {
         void *handle;
         const uint8_t *source = lock_chunk(system, header, chunk, &handle);
         if (!source) {
-            error = 1;
-            break;
+            return 1;
         }
-        error = write_storage(system, block, chunk * header->chunk_size, source,
-                              chunk_length(header, chunk, header->image_size));
+        uint32_t offset = chunk * header->chunk_size;
+        uint32_t size = chunk_length(header, chunk, header->image_size);
+        if (storage) {
+            error = write_storage(system, block, offset, source, size);
+        } else {
+            move_memory(system, block + offset, source, size);
+        }
         release_chunk(system, handle);
     }
+    return error;
+}
+
+LOADER static uint8_t *gather_into_feature(const system_access *system, const grimpalm_image_header *header,
+                                           const uint8_t *data_block, uint16_t owner) {
+    uint8_t *buffer = allocate(system, header->chunk_size, owner);
+    if (!buffer) {
+        return 0;
+    }
+    uint8_t *block = allocate_feature(system, header);
+    if (!block) {
+        free_chunk(system, buffer);
+        return 0;
+    }
+    uint32_t error = copy_chunks(system, header, block, 1);
     const grimpalm_relocation *relocations = (const grimpalm_relocation *)(block + header->relocation_offset);
     for (uint32_t chunk = 0; chunk < header->chunk_count && !error; chunk++) {
         uint32_t size = chunk_length(header, chunk, header->code_size);
@@ -243,22 +273,41 @@ LOADER static uint8_t *gather_chunks(const system_access *system, const grimpalm
         relocate_chunk(header, relocations, buffer, offset, size, block, data_block);
         error = write_storage(system, block, offset, buffer, size);
     }
-    uint32_t sum = 0;
-    for (uint32_t chunk = 0; chunk < header->chunk_count && !error; chunk++) {
-        void *handle;
-        const uint8_t *source = lock_chunk(system, header, chunk, &handle);
-        if (source) {
-            sum += read_through(source, chunk_length(header, chunk, header->image_size));
-            release_chunk(system, handle);
-        }
+    if (!error) {
+        volatile uint32_t sum = evict_data_cache(system, header);
+        (void)sum;
     }
-    *(volatile uint32_t *)buffer = sum;
     free_chunk(system, buffer);
     if (error) {
         free_code_feature(system, header->creator);
         return 0;
     }
     return block;
+}
+
+LOADER static uint8_t *gather_into_heap(const system_access *system, const grimpalm_image_header *header,
+                                        const uint8_t *data_block, uint16_t owner) {
+    uint8_t *block = allocate(system, header->image_size, owner);
+    if (!block) {
+        return 0;
+    }
+    if (copy_chunks(system, header, block, 0)) {
+        free_chunk(system, block);
+        return 0;
+    }
+    const grimpalm_relocation *relocations = (const grimpalm_relocation *)(block + header->relocation_offset);
+    relocate_chunk(header, relocations, block, 0, header->code_size, block, data_block);
+    volatile uint32_t sum = evict_data_cache(system, header);
+    (void)sum;
+    return block;
+}
+
+LOADER static void free_code(const system_access *system, uint16_t location, uint8_t *code_base, uint32_t creator) {
+    if (location == GRIMPALM_CODE_IN_FEATURE) {
+        free_code_feature(system, creator);
+    } else if (location == GRIMPALM_CODE_IN_HEAP) {
+        free_chunk(system, code_base);
+    }
 }
 
 LOADER static int has_code_relocations(const grimpalm_image_header *header, const uint8_t *code_base) {
@@ -313,25 +362,28 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
     }
     show_step(&system, header, "globals allocated");
     uint8_t *block = (uint8_t *)(((uint32_t)allocation + DATA_ALIGNMENT - 1) & ~(uint32_t)(DATA_ALIGNMENT - 1));
-    uint16_t code_in_feature = 0;
+    uint16_t code_location = GRIMPALM_CODE_IN_PLACE;
     if (header->chunk_count > 1 || has_code_relocations(header, code_base)) {
-        uint8_t *gathered = gather_chunks(&system, header, block, owner);
+        uint8_t *gathered = gather_into_feature(&system, header, block, owner);
+        code_location = GRIMPALM_CODE_IN_FEATURE;
+        if (!gathered) {
+            show_step(&system, header, "feature memory refused");
+            gathered = gather_into_heap(&system, header, block, owner);
+            code_location = GRIMPALM_CODE_IN_HEAP;
+        }
         if (!gathered) {
             free_chunk(&system, allocation);
             return 0;
         }
         code_base = gathered;
         header = (const grimpalm_image_header *)(code_base + GRIMPALM_HEADER_OFFSET);
-        code_in_feature = 1;
         show_step(&system, header, "chunks gathered");
     }
     move_memory(&system, block, code_base + header->data_offset, header->data_size);
     clear_memory(&system, block + header->data_size, header->bss_size);
     if (!relocate(&system, header, code_base, block)) {
         free_chunk(&system, allocation);
-        if (code_in_feature) {
-            free_code_feature(&system, header->creator);
-        }
+        free_code(&system, code_location, code_base, header->creator);
         return 0;
     }
     show_step(&system, header, "relocated");
@@ -344,7 +396,7 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
     context->data_block_size = block_size;
     context->allocation = allocation;
     context->memory_owner = owner;
-    context->code_in_feature = code_in_feature;
+    context->code_location = code_location;
     context->creator = header->creator;
     context->image_flags = header->flags;
     if (launch) {
@@ -360,10 +412,9 @@ LOADER void __grimpalm_unload(uint8_t *block) {
     system_access system;
     system.emulation_state = context->emulation_state;
     system.call_68k = context->call_68k;
-    uint16_t code_in_feature = context->code_in_feature;
+    uint16_t code_location = context->code_location;
+    uint8_t *code_base = context->code_base;
     uint32_t creator = context->creator;
     free_chunk(&system, context->allocation);
-    if (code_in_feature) {
-        free_code_feature(&system, creator);
-    }
+    free_code(&system, code_location, code_base, creator);
 }

@@ -20,6 +20,7 @@ ALERT_NO_MEMORY = 1001
 APPLICATION_ICON = 1000
 SMALL_ICON = 1001
 SMART_AIA_AWARE = 1
+MESSAGE_ALERT = 1003
 LARGE_ICON_SIZE = (32, 22)
 SMALL_ICON_SIZE = (15, 9)
 
@@ -89,6 +90,7 @@ def build(arguments):
         prc.Resource("Talt", ALERT_REQUIRES_ARM, alert(arguments.name, "%s needs Palm OS 5 on an ARM processor." % arguments.name)),
         prc.Resource("Talt", ALERT_NO_MEMORY, alert(arguments.name, "There is not enough memory to start %s." % arguments.name)),
     ]
+    resources.append(prc.Resource("Talt", MESSAGE_ALERT, alert(arguments.name, "^1^2^3", kind=ALERT_INFORMATION)))
     if not arguments.legacy_input_area:
         resources.append(prc.Resource("Smrt", 1000, struct.pack(">I", SMART_AIA_AWARE)))
     if header.flags & armres.FLAG_STARTUP_ALERTS:

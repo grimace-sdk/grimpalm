@@ -62,6 +62,8 @@
 #define sysTrapFtrPtrNew 0xA35A
 #define sysTrapFtrPtrFree 0xA35B
 #define sysTrapBmpGetBits 0xA376
+#define sysTrapBmpCreate 0xA3DD
+#define sysTrapBmpDelete 0xA3DE
 #define sysTrapWinPushDrawState 0xA395
 #define sysTrapWinPopDrawState 0xA396
 #define sysTrapWinScreenLock 0xA3A0

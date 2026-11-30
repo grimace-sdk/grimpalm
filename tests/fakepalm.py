@@ -49,6 +49,8 @@ PINS_VERSION = 0x01000000
 APP_STOP_EVENT = 22
 NIL_EVENT = 0
 PEN_DOWN_EVENT = 1
+PEN_UP_EVENT = 2
+PEN_MOVE_EVENT = 3
 KEY_DOWN_EVENT = 4
 
 SYSTEM_USE_ONLY_TRAPS = {
@@ -97,7 +99,8 @@ class Arguments:
 
 class FakePalm:
     def __init__(self, database, events=(), trace=False, rom_version=ROM_VERSION, processor=0x00160000,
-                 heap_limit=DYNAMIC_HEAP_SIZE, input_area="pins"):
+                 heap_limit=DYNAMIC_HEAP_SIZE, input_area="pins", large_features=False):
+        self.large_features = large_features
         self.input_area = input_area
         self.smart = any(resource.kind == b"Smrt" and resource.identifier == 1000 for resource in database.resources)
         self.aia_state = 1 if self.smart else 3
@@ -139,6 +142,13 @@ class FakePalm:
         self.chunks = {}
         self.features = {}
         self.storage_writes = 0
+        self.instruction_limit = 4000000000
+        self.seconds = 3847564800
+        self.random_state = 1
+        self.preferences = {}
+        self.sound_streams = {}
+        self.sound_rates = (22050, 11025)
+        self.bitmaps = {}
         self.area_state = 0
         self.trigger_state = 0
         self.dia_policy = 0
@@ -240,6 +250,14 @@ class FakePalm:
         return 0
 
     def next_event(self, buffer):
+        while self.events and isinstance(self.events[0], (str, tuple)):
+            action = self.events.pop(0)
+            if isinstance(action, tuple):
+                self.aia_state = 1 if action[1] == "open" else 2
+                self.area_state = 0 if action[1] == "open" else 1
+                self.status_bar_visible = action[1] == "open"
+            else:
+                self.screenshot(action)
         if self.queue:
             event = self.queue.pop(0)
         elif self.events:
@@ -286,7 +304,7 @@ class FakePalm:
             creator, number, size, pointer = arguments.long(), arguments.word(), arguments.long(), arguments.long()
             if (creator, number) in self.features:
                 return 0x0C03
-            if size == 0 or size > MAXIMUM_FEATURE_CHUNK:
+            if size == 0 or (size > MAXIMUM_FEATURE_CHUNK and not self.large_features):
                 return MEM_ERR_INVALID_PARAM
             address = self.allocate(size, storage=True)
             self.features[(creator, number)] = address
@@ -379,7 +397,10 @@ class FakePalm:
                     self.unicorn.mem_write(pointer, struct.pack(">H", value))
             return 0
         if trap == 0xA376:
-            if arguments.long() != SCREEN_BITMAP:
+            bitmap = arguments.long()
+            if bitmap in self.bitmaps:
+                return self.bitmaps[bitmap]
+            if bitmap != SCREEN_BITMAP:
                 raise FakePalmError("BmpGetBits of something other than the screen bitmap")
             return FRAMEBUFFER
         if trap == 0xA220:
@@ -437,13 +458,84 @@ class FakePalm:
             if selector in (16, 17):
                 return 0
             raise FakePalmError("PinsDispatch selector %s" % selector)
+        if trap == 0xA2E9:
+            return 100
+        if trap == 0xA0F5:
+            return self.seconds + self.ticks // 100
+        if trap == 0xA0C2:
+            arguments.long()
+            self.random_state = (self.random_state * 1103515245 + 12345) & 0x7FFFFFFF
+            return self.random_state >> 16
+        if trap == 0xA2CC:
+            return 1 if self.queue else 0
+        if trap == 0xA2D3:
+            creator, identifier, buffer, size_pointer, saved = (arguments.long(), arguments.word(), arguments.long(),
+                                                                arguments.long(), arguments.byte())
+            stored = self.preferences.get((creator, identifier, saved))
+            if stored is None:
+                return 0xFFFF
+            version, data = stored
+            capacity = struct.unpack(">H", self.read(size_pointer, 2))[0]
+            if buffer and capacity >= len(data):
+                self.unicorn.mem_write(buffer, data)
+            self.unicorn.mem_write(size_pointer, struct.pack(">H", len(data)))
+            return version
+        if trap == 0xA2D4:
+            creator, identifier, version, data, size, saved = (arguments.long(), arguments.word(), arguments.word(),
+                                                               arguments.long(), arguments.word(), arguments.byte())
+            self.preferences[(creator, identifier, saved)] = (version, self.read(data, size))
+            return 0
+        if trap == 0xA45B:
+            pointer, mode, rate, kind, width = (arguments.long(), arguments.byte(), arguments.long(), arguments.word(),
+                                                arguments.byte())
+            callback, user_data, frames, native = arguments.long(), arguments.long(), arguments.long(), arguments.byte()
+            if mode != 1 or kind != 0x12 or width != 0 or not native or rate not in self.sound_rates:
+                return 0x0802
+            self.sound_streams[0x5500 + len(self.sound_streams)] = (rate, callback, user_data)
+            self.unicorn.mem_write(pointer, struct.pack(">I", 0x5500 + len(self.sound_streams) - 1))
+            return 0
+        if trap in (0xA45C, 0xA45D, 0xA45F):
+            stream = arguments.long()
+            if stream not in self.sound_streams:
+                raise FakePalmError("sound stream call 0x%04x on unknown stream 0x%x" % (trap, stream))
+            if trap == 0xA45C:
+                del self.sound_streams[stream]
+            return 0
+        if trap == 0xA460:
+            arguments.long()
+            arguments.long()
+            return 0
+        if trap == 0xA00B:
+            arguments.word()
+            free_pointer, largest_pointer = arguments.long(), arguments.long()
+            remaining = DYNAMIC_HEAP + self.heap_limit - self.heap_next
+            self.unicorn.mem_write(free_pointer, struct.pack(">I", remaining))
+            self.unicorn.mem_write(largest_pointer, struct.pack(">I", remaining))
+            return 0
+        if trap == 0xA3DD:
+            width, height, depth = arguments.word(), arguments.word(), arguments.byte()
+            arguments.long()
+            error_pointer = arguments.long()
+            bitmap = self.allocate(16 + width * height * depth // 8)
+            self.unicorn.mem_write(bitmap, struct.pack(">hhHHBB", width, height, width * depth // 8, 0, depth, 2))
+            self.bitmaps[bitmap] = bitmap + 16
+            if error_pointer:
+                self.unicorn.mem_write(error_pointer, bytes(2))
+            return bitmap
+        if trap == 0xA3DE:
+            bitmap = arguments.long()
+            del self.bitmaps[bitmap]
+            return self.free(bitmap)
         if trap == 0xA192:
             self.alerts.append(arguments.word())
             return 0
         if trap == 0xA194:
             identifier = arguments.word()
             texts = [arguments.long() for _ in range(3)]
-            self.alerts.append((identifier, self.read_string(texts[0])))
+            if identifier == 1003:
+                self.alerts.append((identifier, "".join(self.read_string(text) for text in texts)))
+            else:
+                self.alerts.append((identifier, self.read_string(texts[0])))
             return 0
         raise FakePalmError("trap 0x%04x is not faked" % trap)
 
@@ -549,7 +641,7 @@ class FakePalm:
         self.unicorn.reg_write(UC_ARM_REG_LR, FINISHED)
         live_before = dict(self.chunks)
         try:
-            self.unicorn.emu_start(entry, FINISHED, count=200000000)
+            self.unicorn.emu_start(entry, FINISHED, count=self.instruction_limit)
         except UcError as error:
             pc = self.unicorn.reg_read(UC_ARM_REG_PC)
             raise FakePalmError("ARM code stopped at 0x%x: %s" % (pc, error))
@@ -588,6 +680,31 @@ def event(kind, x=0, y=0, pen_down=0, character=0, key_code=0, modifiers=0):
     return struct.pack(">HBBhh", kind, pen_down, 0, x, y) + struct.pack(">HHH", character, key_code, modifiers) + bytes(10)
 
 
+def read_script(path):
+    events = []
+    for line in open(path):
+        words = line.split()
+        if not words:
+            continue
+        if words[0] == "nil":
+            events += [event(NIL_EVENT)] * (int(words[1]) if len(words) > 1 else 1)
+        elif words[0] in ("down", "move", "up"):
+            kind = {"down": PEN_DOWN_EVENT, "move": PEN_MOVE_EVENT, "up": PEN_UP_EVENT}[words[0]]
+            events.append(event(kind, x=int(words[1]), y=int(words[2]), pen_down=int(words[0] != "up")))
+        elif words[0] == "key":
+            numbers = [int(word, 0) for word in words[1:]] + [0, 0]
+            events.append(event(KEY_DOWN_EVENT, character=numbers[0], key_code=numbers[1], modifiers=numbers[2]))
+        elif words[0] == "shot":
+            events.append(os.path.join(os.path.dirname(os.path.abspath(path)), words[1]))
+        elif words[0] == "area" and words[1] in ("open", "closed"):
+            events.append(("area", words[1]))
+        elif words[0] == "stop":
+            events.append(event(APP_STOP_EVENT))
+        else:
+            raise ValueError("%s: unknown script line %r" % (path, line))
+    return events
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run a grimpalm .prc's ARM code against a fake Palm OS")
     parser.add_argument("prc")
@@ -598,6 +715,9 @@ def main():
     parser.add_argument("--input-area", choices=("pins", "palmone", "none"), default="pins",
                         help="which input area API the fake device has: PalmSource's, palmOne's (Tungsten T3) or none")
     parser.add_argument("--native", action="store_true", help="call the ARM code directly, not through the 68k launcher")
+    parser.add_argument("--script", help="events to send instead of the default ones: nil [count], down x y, move x y, "
+                                         "up x y, key chr [code [modifiers]], area open|closed, shot file.png, stop")
+    parser.add_argument("--launches", type=int, default=1, help="launch this many times, keeping preferences")
     arguments = parser.parse_args()
     events = [event(NIL_EVENT)] * 3 + [
         event(KEY_DOWN_EVENT, character=0x000C, key_code=0x0202, modifiers=0x0008),
@@ -612,9 +732,16 @@ def main():
         events.append(event(NIL_EVENT))
     else:
         events.append(event(PEN_DOWN_EVENT, x=155, y=5, pen_down=1))
-    fake = FakePalm(prc.read(arguments.prc), events, trace=arguments.trace, input_area=arguments.input_area)
-    result = fake.run(arguments.command) if arguments.native else fake.launch(arguments.command)
-    print("returned %d after %d calls, %d storage writes" % (result, len(fake.calls), fake.storage_writes))
+    if arguments.script:
+        events = read_script(arguments.script)
+    preferences = {}
+    for launch in range(arguments.launches):
+        fake = FakePalm(prc.read(arguments.prc), list(events), trace=arguments.trace, input_area=arguments.input_area)
+        fake.preferences = preferences
+        result = fake.run(arguments.command) if arguments.native else fake.launch(arguments.command)
+        print("launch %d returned %d after %d calls, %d storage writes, %d preference bytes" % (
+            launch + 1, result, len(fake.calls), fake.storage_writes,
+            sum(len(data) for _, data in preferences.values())))
     for alert in fake.alerts:
         print("  alert %s" % (alert,))
     for line in fake.text[-4:]:

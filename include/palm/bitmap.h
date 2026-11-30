@@ -14,6 +14,8 @@ typedef enum {
     pixelFormatIndexedLE
 } PixelFormatType;
 
+BitmapType *BmpCreate(Coord width, Coord height, UInt8 depth, void *colorTableP, UInt16 *errorP);
+Err BmpDelete(BitmapType *bitmapP);
 void *BmpGetBits(BitmapType *bitmapP);
 void BmpGetDimensions(const BitmapType *bitmapP, Coord *widthP, Coord *heightP, UInt16 *rowBytesP);
 UInt8 BmpGetBitDepth(const BitmapType *bitmapP);

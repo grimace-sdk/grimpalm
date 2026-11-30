@@ -12,3 +12,5 @@ target_compile_definitions(probe PRIVATE FULLSCREEN_PROBE)
 
 grimpalm_add_executable(smartonly fullscreen/main.c NAME "Smart Only" CREATOR GPso VERSION 0.1)
 target_compile_definitions(smartonly PRIVATE FULLSCREEN_NO_INPUT_AREA_CALLS)
+
+grimpalm_add_executable(memory memory/main.c NAME "Memory Probe" CREATOR GPmm VERSION 0.1)
