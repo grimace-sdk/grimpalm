@@ -10,6 +10,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 import armres
 import asm68k
@@ -37,6 +38,11 @@ def find_m68k_objdump():
             return candidate
     return None
 
+
+try:
+    import fakepalm
+except ImportError:
+    fakepalm = None
 
 LLVM = find_llvm()
 M68K_OBJDUMP = find_m68k_objdump()
@@ -203,18 +209,22 @@ class ArmImageTests(unittest.TestCase):
         self.assertEqual(data, expected_data)
 
     def test_chunks(self):
-        image = mkarm.link_image(mkarm.Elf(open(self.elf, "rb").read()), b"Test", b"ARMC", 1, 1024)
+        image = mkarm.link_image(mkarm.Elf(open(self.elf, "rb").read()), b"Test", b"ARMC", 1, 4096)
         header, problems = armres.check(image)
         self.assertEqual(problems, [])
-        self.assertGreater(header.chunk_count, 1)
+        self.assertGreater(header.chunk_count, 2)
         self.assertEqual(b"".join(armres.chunks(image)), image)
-        self.assertTrue(all(len(chunk) == 1024 for chunk in armres.chunks(image)[:-1]))
+        self.assertTrue(all(len(chunk) == 4096 for chunk in armres.chunks(image)[:-1]))
+        with self.assertRaisesRegex(ValueError, "past the first"):
+            mkarm.link_image(mkarm.Elf(open(self.elf, "rb").read()), b"Test", b"ARMC", 1, 1024)
 
-    def test_loader_stays_in_the_first_chunk(self):
+    def test_loader_comes_first(self):
         elf = mkarm.Elf(open(self.elf, "rb").read())
-        loader_end = max(symbol.value + symbol.size for symbol in elf.symbols
-                         if symbol.name in ("__grimpalm_load", "__grimpalm_unload", "__grimpalm_call_68k"))
-        self.assertLess(loader_end, mkarm.armres.DEFAULT_CHUNK_SIZE)
+        loader_end = elf.symbol("__grimpalm_loader_end").value
+        for name in ("__grimpalm_load", "__grimpalm_unload", "__grimpalm_call_68k", "_start"):
+            symbol = elf.symbol(name)
+            self.assertLessEqual(symbol.value + symbol.size, loader_end, name)
+        self.assertLess(loader_end, 4096)
 
     def test_position_dependent_code_is_rejected(self):
         directory = tempfile.mkdtemp(prefix="grimpalm-pic-", dir=self.directory)
@@ -239,6 +249,56 @@ class ArmImageTests(unittest.TestCase):
         self.assertEqual(database.resource("code", 1).data, open(LauncherTests.binary, "rb").read())
         self.assertEqual(database.resource("tAIN", 1000).data, b"Program\0")
         self.assertEqual(database.kind, b"appl")
+
+
+@unittest.skipUnless(LLVM and fakepalm, "needs clang, ld.lld and the unicorn module")
+class FakePalmTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.mkdtemp(prefix="grimpalm-fake-")
+        sources = RUNTIME_SOURCES + [os.path.join(ROOT, "tests", "relocations", "program.c")]
+        cls.elf = link(cls.directory, compile_sources(cls.directory, sources), "program.elf")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.directory)
+
+    def package(self, chunk_size):
+        image = mkarm.link_image(mkarm.Elf(open(self.elf, "rb").read()), b"Test", b"ARMC", 1, chunk_size)
+        path = os.path.join(self.directory, "program-%d.arm" % chunk_size)
+        output = os.path.join(self.directory, "program-%d.prc" % chunk_size)
+        open(path, "wb").write(image)
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkprc.py"), output, "--arm", path,
+                        "--name", "Program", "--creator", "Test"], check=True, capture_output=True)
+        return prc.read(output), armres.Header.unpack(image)
+
+    def test_in_place(self):
+        database, header = self.package(64000)
+        self.assertEqual(header.chunk_count, 1)
+        for command, expected in ((0, 117), (1, 123)):
+            fake = fakepalm.FakePalm(database)
+            self.assertEqual(fake.run(command), expected)
+            self.assertGreater(fake.storage_writes, 0)
+            self.assertFalse(fake.features)
+
+    def test_gathered_from_chunks(self):
+        database, header = self.package(4096)
+        self.assertGreater(header.chunk_count, 2)
+        for command, expected in ((0, 117), (1, 123)):
+            fake = fakepalm.FakePalm(database)
+            self.assertEqual(fake.run(command), expected)
+            self.assertFalse(fake.features)
+
+    def test_runs_twice_after_relocation(self):
+        database, header = self.package(64000)
+        image = database.resource("ARMC", 1).data
+        into_data = sum(1 for location, value in armres.relocations(image, header)
+                        if location & armres.RELOCATION_IN_CODE and value >= header.data_link_base)
+        fake = fakepalm.FakePalm(database)
+        self.assertEqual(fake.run(0), 117)
+        writes = fake.storage_writes
+        self.assertEqual(fake.run(0), 117)
+        self.assertEqual(fake.storage_writes - writes, into_data)
 
 
 if __name__ == "__main__":

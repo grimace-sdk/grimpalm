@@ -28,6 +28,7 @@ static int pen_y = -1;
 static int last_key;
 static int last_key_code;
 static UInt32 frames;
+static int active = 1;
 
 static UInt16 rgb(int red, int green, int blue) {
     UInt16 value = (UInt16)(((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3));
@@ -296,16 +297,20 @@ static void run(void) {
             handle_pen(&event);
             handled = 1;
         }
-        if (!handled && !SysHandleEvent(&event)) {
-            if (event.eType == winDisplayChangedEvent || event.eType == winEnterEvent) {
-                find_screen();
-            }
+        if (event.eType == winExitEvent && form && EvtGetPointer(&event, 2) == FrmGetWindowHandle(form)) {
+            active = 0;
+        }
+        if (event.eType == winEnterEvent && form && EvtGetPointer(&event, 0) == FrmGetWindowHandle(form)) {
+            active = 1;
+            find_screen();
+        }
+        if (!handled && !SysHandleEvent(&event) && event.eType == winDisplayChangedEvent) {
+            find_screen();
         }
         UInt32 now = TimGetTicks();
-        if (now - last_frame >= FRAME_TICKS) {
+        if (active && now - last_frame >= FRAME_TICKS) {
             last_frame = now;
             frames++;
-            EvtResetAutoOffTimer();
             draw_frame();
         }
     }

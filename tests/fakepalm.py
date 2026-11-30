@@ -1,0 +1,411 @@
+import argparse
+import os
+import struct
+import sys
+import zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+import armres
+import prc
+
+from unicorn import (UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_ARM, UC_PROT_ALL, UC_PROT_EXEC, UC_PROT_READ, Uc,
+                     UcError)
+from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
+                               UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R9, UC_ARM_REG_SP, UC_CPU_ARM_926)
+
+HOOK_PAGE = 0x00100000
+CALL_68K = HOOK_PAGE
+FINISHED = HOOK_PAGE + 0x100
+EMULATION_STATE = HOOK_PAGE + 0x800
+RESOURCES = 0x10000000
+RESOURCE_SLOT = 0x10000
+DYNAMIC_HEAP = 0x20000000
+DYNAMIC_HEAP_SIZE = 0x01000000
+STORAGE_HEAP = 0x30000000
+STORAGE_HEAP_SIZE = 0x00400000
+FRAMEBUFFER = 0x50000000
+STACK_TOP = 0x7F100000
+STACK_SIZE = 0x00100000
+SYSTEM_STATIC_BASE = 0xC0FFEE00
+SCREEN_WIDTH = 320
+SCREEN_HEIGHT = 480
+WANT_A0 = 0x10000000
+FORM = 0x00200000
+FORM_WINDOW = 0x00200100
+DISPLAY_WINDOW = 0x00200200
+SCREEN_BITMAP = 0x00200300
+ROM_VERSION = 0x05213000
+PINS_VERSION = 0x01000000
+APP_STOP_EVENT = 22
+NIL_EVENT = 0
+PEN_DOWN_EVENT = 1
+KEY_DOWN_EVENT = 4
+
+
+class FakePalmError(Exception):
+    pass
+
+
+class Arguments:
+    def __init__(self, data):
+        self.data = data
+        self.position = 0
+
+    def byte(self):
+        value = self.data[self.position]
+        self.position += 2
+        return value
+
+    def word(self):
+        value = struct.unpack_from(">H", self.data, self.position)[0]
+        self.position += 2
+        return value
+
+    def long(self):
+        value = struct.unpack_from(">I", self.data, self.position)[0]
+        self.position += 4
+        return value
+
+
+class FakePalm:
+    def __init__(self, database, events=(), trace=False):
+        self.database = database
+        self.trace = trace
+        self.unicorn = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        self.unicorn.ctl_set_cpu_model(UC_CPU_ARM_926)
+        self.unicorn.mem_map(HOOK_PAGE, 0x1000, UC_PROT_ALL)
+        self.unicorn.mem_write(CALL_68K, struct.pack("<I", 0xE12FFF1E))
+        self.unicorn.mem_write(FINISHED, struct.pack("<I", 0xEAFFFFFE))
+        self.unicorn.mem_map(FORM, 0x1000, UC_PROT_ALL)
+        self.unicorn.mem_map(DYNAMIC_HEAP, DYNAMIC_HEAP_SIZE, UC_PROT_ALL)
+        self.unicorn.mem_map(STORAGE_HEAP, STORAGE_HEAP_SIZE, UC_PROT_READ | UC_PROT_EXEC)
+        self.unicorn.mem_map(FRAMEBUFFER, SCREEN_WIDTH * SCREEN_HEIGHT * 2, UC_PROT_ALL)
+        self.unicorn.mem_map(STACK_TOP - STACK_SIZE, STACK_SIZE, UC_PROT_ALL)
+        self.resources = {}
+        self.handles = {}
+        slot = RESOURCES
+        self.unicorn.mem_map(RESOURCES, RESOURCE_SLOT * max(1, len(database.resources)), UC_PROT_READ | UC_PROT_EXEC)
+        for resource in database.resources:
+            self.unicorn.mem_write(slot, resource.data)
+            self.resources[(resource.kind, resource.identifier)] = slot
+            self.handles[slot + RESOURCE_SLOT - 4] = slot
+            slot += RESOURCE_SLOT
+        self.heap_next = DYNAMIC_HEAP
+        self.storage_next = STORAGE_HEAP
+        self.chunks = {}
+        self.features = {}
+        self.storage_writes = 0
+        self.events = list(events)
+        self.queue = []
+        self.ticks = 1000
+        self.text = []
+        self.calls = []
+        self.unicorn.hook_add(UC_HOOK_CODE, self.on_call_68k, begin=CALL_68K, end=CALL_68K)
+        self.unicorn.hook_add(UC_HOOK_CODE, self.on_finished, begin=FINISHED, end=FINISHED)
+
+    def read(self, address, size):
+        return bytes(self.unicorn.mem_read(address, size))
+
+    def allocate(self, size, storage=False):
+        size = (size + 7) & ~7
+        if storage:
+            address = self.storage_next
+            self.storage_next += size + 8
+            if self.storage_next > STORAGE_HEAP + STORAGE_HEAP_SIZE:
+                return 0
+        else:
+            address = self.heap_next + 4
+            self.heap_next += size + 8
+            if self.heap_next > DYNAMIC_HEAP + DYNAMIC_HEAP_SIZE:
+                return 0
+        self.chunks[address] = (size, storage)
+        return address
+
+    def free(self, address):
+        if address not in self.chunks:
+            raise FakePalmError("MemChunkFree of 0x%x, which is not a chunk" % address)
+        del self.chunks[address]
+        return 0
+
+    def on_finished(self, unicorn, address, size, user_data):
+        unicorn.emu_stop()
+
+    def on_call_68k(self, unicorn, address, size, user_data):
+        r9 = unicorn.reg_read(UC_ARM_REG_R9)
+        if r9 != SYSTEM_STATIC_BASE:
+            raise FakePalmError("call68KFunc with r9 0x%x, not the system's" % r9)
+        if unicorn.reg_read(UC_ARM_REG_R0) != EMULATION_STATE:
+            raise FakePalmError("call68KFunc with the wrong emulation state")
+        trap_or_function = unicorn.reg_read(UC_ARM_REG_R1)
+        arguments_address = unicorn.reg_read(UC_ARM_REG_R2)
+        size_and_flags = unicorn.reg_read(UC_ARM_REG_R3)
+        size = size_and_flags & 0xFFFF
+        arguments = Arguments(self.read(arguments_address, size) if size else b"")
+        selector = None
+        if trap_or_function <= 0xFFF:
+            trap = 0xA000 | trap_or_function
+        else:
+            trap, selector = self.decode_trampoline(trap_or_function)
+        result = self.dispatch(trap, selector, arguments)
+        if arguments.position != size:
+            raise FakePalmError("trap 0x%04x selector %s took %d argument bytes, the call passed %d" % (
+                trap, selector, arguments.position, size))
+        self.calls.append((trap, selector))
+        if self.trace:
+            print("trap 0x%04x%s -> 0x%x" % (trap, "" if selector is None else " selector %d" % selector, result or 0))
+        unicorn.reg_write(UC_ARM_REG_R0, (result or 0) & 0xFFFFFFFF)
+
+    def decode_trampoline(self, address):
+        code = self.read(address, 20)
+        slot = struct.unpack_from(">I", code, 2)[0]
+        if (code[0:2] != b"\x23\xdf" or code[6] != 0x74 or code[8:10] != b"\x4e\x4f" or code[12:14] != b"\x2f\x39"
+                or struct.unpack_from(">I", code, 14)[0] != slot or code[18:20] != b"\x4e\x75"):
+            raise FakePalmError("unrecognised 68k function at 0x%x: %s" % (address, code.hex()))
+        return struct.unpack_from(">H", code, 10)[0], code[7]
+
+    def write_storage(self, chunk, offset, source, size):
+        if chunk not in self.chunks and chunk not in self.resources.values():
+            raise FakePalmError("DmWrite to 0x%x, which is not a storage chunk" % chunk)
+        self.storage_writes += 1
+        self.unicorn.mem_write(chunk + offset, self.read(source, size))
+        return 0
+
+    def next_event(self, buffer):
+        if self.queue:
+            event = self.queue.pop(0)
+        elif self.events:
+            event = self.events.pop(0)
+        else:
+            event = struct.pack(">HBBhh", APP_STOP_EVENT, 0, 0, 0, 0) + bytes(16)
+        self.ticks += 1
+        self.unicorn.mem_write(buffer, event)
+
+    def dispatch(self, trap, selector, arguments):
+        if trap == 0xA013:
+            return self.allocate(arguments.long())
+        if trap == 0xA011:
+            arguments.word()
+            size = arguments.long()
+            arguments.word()
+            return self.allocate(size)
+        if trap == 0xA012:
+            return self.free(arguments.long())
+        if trap == 0xA017:
+            arguments.long()
+            return 3
+        if trap == 0xA026:
+            destination, source, size = arguments.long(), arguments.long(), arguments.long()
+            self.unicorn.mem_write(destination, self.read(source, size))
+            return 0
+        if trap == 0xA027:
+            destination, size, value = arguments.long(), arguments.long(), arguments.byte()
+            self.unicorn.mem_write(destination, bytes([value]) * size)
+            return 0
+        if trap == 0xA05F:
+            kind = struct.pack(">I", arguments.long())
+            identifier = arguments.word()
+            address = self.resources.get((kind, identifier))
+            return address + RESOURCE_SLOT - 4 if address else 0
+        if trap == 0xA021:
+            return self.handles[arguments.long()]
+        if trap in (0xA022, 0xA061):
+            arguments.long()
+            return 0
+        if trap == 0xA076:
+            chunk, offset, source, size = arguments.long(), arguments.long(), arguments.long(), arguments.long()
+            return self.write_storage(chunk, offset, source, size)
+        if trap == 0xA35A:
+            creator, number, size, pointer = arguments.long(), arguments.word(), arguments.long(), arguments.long()
+            if (creator, number) in self.features:
+                return 0x0C03
+            address = self.allocate(size, storage=True)
+            self.features[(creator, number)] = address
+            self.unicorn.mem_write(pointer, struct.pack(">I", address))
+            return 0
+        if trap == 0xA35B:
+            key = (arguments.long(), arguments.word())
+            if key not in self.features:
+                return 0x0C02
+            self.free(self.features.pop(key))
+            return 0
+        if trap == 0xA27B:
+            creator, number, pointer = arguments.long(), arguments.word(), arguments.long()
+            values = {(0x70737973, 1): ROM_VERSION, (0x70737973, 2): 0x00160000, (0x70696E73, 1): PINS_VERSION}
+            if (creator, number) not in values:
+                return 0x0C02
+            self.unicorn.mem_write(pointer, struct.pack(">I", values[(creator, number)]))
+            return 0
+        if trap == 0xA33E:
+            operation = arguments.byte()
+            pointers = [arguments.long() for _ in range(4)]
+            if operation == 1 and pointers[2]:
+                self.unicorn.mem_write(pointers[2], struct.pack(">I", 16))
+            return 0
+        if trap == 0xA32B:
+            arguments.word()
+            arguments.long()
+            for _ in range(4):
+                arguments.word()
+            arguments.byte()
+            for _ in range(3):
+                arguments.word()
+            return FORM
+        if trap in (0xA174, 0xA171):
+            arguments.long()
+            return 0
+        if trap == 0xA17C:
+            if arguments.long() != FORM:
+                raise FakePalmError("FrmGetWindowHandle of something other than the form")
+            return FORM_WINDOW
+        if trap == 0xA1A1:
+            return 0
+        if trap == 0xA20B:
+            x, y = arguments.long(), arguments.long()
+            self.unicorn.mem_write(x, struct.pack(">h", 160))
+            self.unicorn.mem_write(y, struct.pack(">h", 240))
+            return 0
+        if trap == 0xA300:
+            arguments.long()
+            bounds = struct.unpack(">hhhh", self.read(arguments.long(), 8))
+            if bounds != (0, 0, 160, 240):
+                raise FakePalmError("WinSetBounds to %s" % (bounds,))
+            return 0
+        if trap == 0xA200:
+            return DISPLAY_WINDOW
+        if trap == 0xA3A2:
+            arguments.long()
+            return SCREEN_BITMAP
+        if trap == 0xA44E:
+            bitmap, width, height, row_bytes = (arguments.long() for _ in range(4))
+            for pointer, value in ((width, SCREEN_WIDTH), (height, SCREEN_HEIGHT), (row_bytes, SCREEN_WIDTH * 2)):
+                if pointer:
+                    self.unicorn.mem_write(pointer, struct.pack(">H", value))
+            return 0
+        if trap == 0xA376:
+            if arguments.long() != SCREEN_BITMAP:
+                raise FakePalmError("BmpGetBits of something other than the screen bitmap")
+            return FRAMEBUFFER
+        if trap == 0xA220:
+            text, length, x, y = arguments.long(), arguments.word(), arguments.word(), arguments.word()
+            self.text.append(self.read(text, length).decode("latin-1"))
+            return 0
+        if trap == 0xA11D:
+            buffer = arguments.long()
+            arguments.long()
+            self.next_event(buffer)
+            return 0
+        if trap == 0xA11B:
+            self.queue.append(self.read(arguments.long(), 24))
+            return 0
+        if trap == 0xA0A9:
+            arguments.long()
+            return 0
+        if trap == 0xA0F7:
+            self.ticks += 1
+            return self.ticks
+        if trap == 0xA3EC:
+            if selector == 14:
+                attribute, pointer = arguments.byte(), arguments.long()
+                values = {5: 144, 6: 2}
+                self.unicorn.mem_write(pointer, struct.pack(">I", values.get(attribute, 0)))
+                return 0
+            raise FakePalmError("HighDensityDispatch selector %s" % selector)
+        if trap == 0xA470:
+            if selector == 13:
+                arguments.long()
+                for _ in range(6):
+                    arguments.word()
+                return 0
+            if selector == 14:
+                arguments.long()
+                arguments.word()
+                return 0
+            if selector in (0, 2):
+                arguments.word()
+                return 0
+            if selector in (16, 17):
+                return 0
+            raise FakePalmError("PinsDispatch selector %s" % selector)
+        raise FakePalmError("trap 0x%04x is not faked" % trap)
+
+    def run(self, command=0, launch_flags=0x0E):
+        launch = self.allocate(32)
+        self.unicorn.mem_write(launch, struct.pack(">hIH", command, 0, launch_flags))
+        entry = self.resources[(b"ARMC", 1)]
+        self.unicorn.reg_write(UC_ARM_REG_R0, EMULATION_STATE)
+        self.unicorn.reg_write(UC_ARM_REG_R1, launch)
+        self.unicorn.reg_write(UC_ARM_REG_R2, CALL_68K)
+        self.unicorn.reg_write(UC_ARM_REG_R9, SYSTEM_STATIC_BASE)
+        self.unicorn.reg_write(UC_ARM_REG_SP, STACK_TOP - 64)
+        self.unicorn.reg_write(UC_ARM_REG_LR, FINISHED)
+        live_before = dict(self.chunks)
+        try:
+            self.unicorn.emu_start(entry, FINISHED, count=200000000)
+        except UcError as error:
+            pc = self.unicorn.reg_read(UC_ARM_REG_PC)
+            raise FakePalmError("ARM code stopped at 0x%x: %s" % (pc, error))
+        if self.unicorn.reg_read(UC_ARM_REG_PC) != FINISHED:
+            raise FakePalmError("ARM code did not return")
+        if self.unicorn.reg_read(UC_ARM_REG_R9) != SYSTEM_STATIC_BASE:
+            raise FakePalmError("r9 was not restored")
+        if self.unicorn.reg_read(UC_ARM_REG_SP) != STACK_TOP - 64:
+            raise FakePalmError("the stack was not balanced")
+        leaked = set(self.chunks) - set(live_before)
+        if leaked:
+            raise FakePalmError("%d chunks were not freed" % len(leaked))
+        return self.unicorn.reg_read(UC_ARM_REG_R0)
+
+    def screenshot(self, path, big_endian=False):
+        pixels = self.read(FRAMEBUFFER, SCREEN_WIDTH * SCREEN_HEIGHT * 2)
+        rows = bytearray()
+        for y in range(SCREEN_HEIGHT):
+            rows.append(0)
+            for x in range(SCREEN_WIDTH):
+                value = struct.unpack_from(">H" if big_endian else "<H", pixels, (y * SCREEN_WIDTH + x) * 2)[0]
+                red = (value >> 11) & 0x1F
+                green = (value >> 5) & 0x3F
+                blue = value & 0x1F
+                rows += bytes([red << 3 | red >> 2, green << 2 | green >> 4, blue << 3 | blue >> 2])
+
+        def chunk(kind, body):
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+        png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", SCREEN_WIDTH, SCREEN_HEIGHT, 8, 2, 0, 0, 0))
+        png += chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
+        open(path, "wb").write(png)
+
+
+def event(kind, x=0, y=0, pen_down=0, character=0, key_code=0, modifiers=0):
+    return struct.pack(">HBBhh", kind, pen_down, 0, x, y) + struct.pack(">HHH", character, key_code, modifiers) + bytes(10)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run a grimpalm .prc's ARM code against a fake Palm OS")
+    parser.add_argument("prc")
+    parser.add_argument("--command", type=int, default=0)
+    parser.add_argument("--screenshot")
+    parser.add_argument("--trace", action="store_true")
+    arguments = parser.parse_args()
+    events = [event(NIL_EVENT)] * 3 + [
+        event(KEY_DOWN_EVENT, character=0x000C, key_code=0x0202, modifiers=0x0008),
+        event(KEY_DOWN_EVENT, character=0x0503, key_code=0x0808, modifiers=0x0008),
+        event(PEN_DOWN_EVENT, x=40, y=60, pen_down=1),
+        event(NIL_EVENT), event(NIL_EVENT),
+    ]
+    if arguments.screenshot:
+        events.append(event(NIL_EVENT))
+    else:
+        events.append(event(PEN_DOWN_EVENT, x=155, y=5, pen_down=1))
+    fake = FakePalm(prc.read(arguments.prc), events, trace=arguments.trace)
+    result = fake.run(arguments.command)
+    print("returned %d after %d calls, %d storage writes" % (result, len(fake.calls), fake.storage_writes))
+    for line in fake.text[-4:]:
+        print("  " + line)
+    if arguments.screenshot:
+        fake.screenshot(arguments.screenshot)
+
+
+if __name__ == "__main__":
+    main()

@@ -10,6 +10,7 @@ SECTIONS
     .text : {
         KEEP(*(.text.grimpalm_start))
         KEEP(*(SORT_BY_NAME(.text.grimpalm_start.*)))
+        __grimpalm_loader_end = .;
         *(.text .text.*)
         *(.glue_7 .glue_7t .vfp11_veneer .v4_bx)
         . = ALIGN(4);

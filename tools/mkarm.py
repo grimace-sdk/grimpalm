@@ -195,6 +195,11 @@ def link_image(elf, creator, resource_type, first_resource_id, chunk_size):
     relocation_offset = len(image)
     for location, value in relocations:
         image.extend(struct.pack("<II", location, value))
+    loader_end = elf.symbol("__grimpalm_loader_end")
+    if not loader_end:
+        raise ValueError("__grimpalm_loader_end is missing: link with ld/arm.ld")
+    if loader_end.value > chunk_size:
+        raise ValueError("the loader ends at %d, past the first %d byte chunk" % (loader_end.value, chunk_size))
     chunk_count = max(1, (len(image) + chunk_size - 1) // chunk_size)
     header = armres.Header(
         magic=armres.MAGIC, version=armres.VERSION, image_size=len(image), code_size=len(code),
