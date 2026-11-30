@@ -70,6 +70,12 @@ UInt32 PilotMain(UInt16 command, MemPtr commandParameters, UInt16 launchFlags) {
 | `GRIMPALM_DEVICE` | a device from the table above, or empty |
 | `CMAKE_BUILD_TYPE` | `MinSizeRel` by default (`-Os`). `Release` gives `-O2`, `Debug` `-g` |
 
+## Examples
+
+`examples/fullscreen` closes the dynamic input area, hides the status bar where the Pen Input Manager can (version 1.1), and draws straight into the screen's 16-bit bitmap: a moving pattern, a cursor the 5-way navigator moves (select recentres it), a mark where the pen is, and the screen's size, format, ROM and PINS versions and the last key. The red box at the top right, or any application button, quits.
+
+`make examples` builds it twice: `fullscreen.prc`, whose code runs in place with no relocations, and `chunked.prc`, the same program split into 4 KB chunks with a table of string pointers, which goes through the feature memory and `DmWrite` paths a large program like Dots needs. Try `fullscreen.prc` first.
+
 ## How it runs
 
 Palm OS 5 runs 68k applications under PACE, and an application reaches ARM code through `PceNativeCall`. A grimpalm `.prc` has:

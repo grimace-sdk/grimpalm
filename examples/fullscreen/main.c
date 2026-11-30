@@ -30,6 +30,19 @@ static int last_key_code;
 static UInt32 frames;
 static int active = 1;
 
+#ifdef FULLSCREEN_POINTER_TABLE
+static const char *const navigator_names[] = {"up", "down", "left", "right", "select"};
+
+static void append_navigator(char *text, UInt16 code) {
+    for (int bit = 0; bit < 5; bit++) {
+        if (code & (1 << bit)) {
+            strcat(text, " ");
+            strcat(text, navigator_names[bit]);
+        }
+    }
+}
+#endif
+
 static UInt16 rgb(int red, int green, int blue) {
     UInt16 value = (UInt16)(((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3));
     if (display.big_endian) {
@@ -142,6 +155,11 @@ static void draw_frame(void) {
     strcat(text, ",");
     append_number(text, pen_y);
     draw_text(text, 3);
+#ifdef FULLSCREEN_POINTER_TABLE
+    strcpy(text, "held");
+    append_navigator(text, (UInt16)last_key_code);
+    draw_text(text, 4);
+#endif
 }
 
 static void open_full_screen(void) {
