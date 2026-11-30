@@ -9,3 +9,6 @@ target_compile_definitions(chunked PRIVATE FULLSCREEN_POINTER_TABLE)
 
 grimpalm_add_executable(probe fullscreen/main.c NAME "Probe" CREATOR GPpr VERSION 0.1 STARTUP_ALERTS)
 target_compile_definitions(probe PRIVATE FULLSCREEN_PROBE)
+
+grimpalm_add_executable(smartonly fullscreen/main.c NAME "Smart Only" CREATOR GPso VERSION 0.1)
+target_compile_definitions(smartonly PRIVATE FULLSCREEN_NO_INPUT_AREA_CALLS)

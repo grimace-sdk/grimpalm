@@ -13,6 +13,7 @@
 #include "palm/pins.h"
 #include "palm/preferences.h"
 #include "palm/sound.h"
+#include "palm/palmone.h"
 
 #ifdef __cplusplus
 extern "C" {

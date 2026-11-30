@@ -97,7 +97,12 @@ class Arguments:
 
 class FakePalm:
     def __init__(self, database, events=(), trace=False, rom_version=ROM_VERSION, processor=0x00160000,
-                 heap_limit=DYNAMIC_HEAP_SIZE):
+                 heap_limit=DYNAMIC_HEAP_SIZE, input_area="pins"):
+        self.input_area = input_area
+        self.smart = any(resource.kind == b"Smrt" and resource.identifier == 1000 for resource in database.resources)
+        self.aia_state = 1 if self.smart else 3
+        self.status_bar_visible = True
+        self.open_libraries = {}
         self.rom_version = rom_version
         self.processor = processor
         self.heap_limit = heap_limit
@@ -296,7 +301,12 @@ class FakePalm:
             return 0
         if trap == 0xA27B:
             creator, number, pointer = arguments.long(), arguments.word(), arguments.long()
-            values = {(0x70737973, 1): self.rom_version, (0x70737973, 2): self.processor, (0x70696E73, 1): PINS_VERSION}
+            values = {(0x70737973, 1): self.rom_version, (0x70737973, 2): self.processor}
+            if self.input_area == "pins":
+                values[(0x70696E73, 1)] = PINS_VERSION
+            if self.input_area == "palmone":
+                values[(0x70696E4D, 0)] = 0x01000000
+                values[(0x73426172, 0)] = 0x01000000
             if (creator, number) not in values:
                 return 0x0C02
             self.unicorn.mem_write(pointer, struct.pack(">I", values[(creator, number)]))
@@ -327,9 +337,30 @@ class FakePalm:
             return 0
         if trap == 0xA20B:
             x, y = arguments.long(), arguments.long()
+            if self.input_area == "palmone":
+                height = 160 if self.aia_state in (1, 3) else 240 if not self.status_bar_visible else 225
+            else:
+                height = 240 if self.area_state == 1 else 160
             self.unicorn.mem_write(x, struct.pack(">h", 160))
-            self.unicorn.mem_write(y, struct.pack(">h", 240 if self.area_state == 1 else 160))
+            self.unicorn.mem_write(y, struct.pack(">h", height))
             return 0
+        if trap == 0xA0BA:
+            name, pointer = self.read_string(arguments.long()), arguments.long()
+            references = {"PinLib": 20, "StatusBarMgrLib": 21}
+            if self.input_area != "palmone" or name not in references:
+                return 0x050A
+            self.unicorn.mem_write(pointer, struct.pack(">H", references[name]))
+            return 0
+        if trap == 0xA2AC:
+            arguments.long()
+            arguments.long()
+            arguments.long()
+            return 0x050A
+        if trap == 0xA0B8:
+            arguments.word()
+            return 0
+        if 0xA800 <= trap < 0xA900:
+            return self.library_call(trap, arguments)
         if trap == 0xA300:
             arguments.long()
             bounds = struct.unpack(">hhhh", self.read(arguments.long(), 8))
@@ -415,6 +446,41 @@ class FakePalm:
             self.alerts.append((identifier, self.read_string(texts[0])))
             return 0
         raise FakePalmError("trap 0x%04x is not faked" % trap)
+
+    def library_call(self, trap, arguments):
+        reference = arguments.word()
+        if reference not in (20, 21):
+            raise FakePalmError("library trap 0x%04x on reference %d, which isn't loaded" % (trap, reference))
+        if trap == 0xA801:
+            self.open_libraries[reference] = self.open_libraries.get(reference, 0) + 1
+            return 0
+        if trap == 0xA802:
+            self.open_libraries[reference] -= 1
+            return 0
+        if not self.open_libraries.get(reference):
+            raise FakePalmError("library trap 0x%04x on reference %d before it was opened" % (trap, reference))
+        index = trap - 0xA805
+        if reference == 20 and index == 17:
+            return self.aia_state
+        if reference == 20 and index == 18:
+            state = arguments.word()
+            if not self.smart:
+                return 0
+            if state not in (1, 2, 4):
+                return 0x0901 | 0x8000
+            if state == 1 and not self.status_bar_visible:
+                self.status_bar_visible = True
+            self.aia_state = state
+            return 0
+        if reference == 21 and index == 1:
+            if self.aia_state in (1, 3):
+                return 0x8903
+            self.status_bar_visible = False
+            return 0
+        if reference == 21 and index == 2:
+            self.status_bar_visible = True
+            return 0
+        raise FakePalmError("library trap 0x%04x on reference %d is not faked" % (trap, reference))
 
     def on_m68k_trap(self, m68k, number, user_data):
         if number != 47:
@@ -529,6 +595,8 @@ def main():
     parser.add_argument("--screenshot")
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--toggle", action="store_true", help="press the navigator's select before the end")
+    parser.add_argument("--input-area", choices=("pins", "palmone", "none"), default="pins",
+                        help="which input area API the fake device has: PalmSource's, palmOne's (Tungsten T3) or none")
     parser.add_argument("--native", action="store_true", help="call the ARM code directly, not through the 68k launcher")
     arguments = parser.parse_args()
     events = [event(NIL_EVENT)] * 3 + [
@@ -544,7 +612,7 @@ def main():
         events.append(event(NIL_EVENT))
     else:
         events.append(event(PEN_DOWN_EVENT, x=155, y=5, pen_down=1))
-    fake = FakePalm(prc.read(arguments.prc), events, trace=arguments.trace)
+    fake = FakePalm(prc.read(arguments.prc), events, trace=arguments.trace, input_area=arguments.input_area)
     result = fake.run(arguments.command) if arguments.native else fake.launch(arguments.command)
     print("returned %d after %d calls, %d storage writes" % (result, len(fake.calls), fake.storage_writes))
     for alert in fake.alerts:

@@ -53,6 +53,10 @@ void *grimpalm_selector_trap_pointer(uint16_t trap, uint16_t selector, const gri
                                        (arguments ? arguments->size : 0) | WANT_A0);
 }
 
+uint32_t grimpalm_library_trap(uint16_t trap, const grimpalm_arguments *arguments) {
+    return grimpalm_selector_trap(trap, 0, arguments);
+}
+
 uint16_t grimpalm_launch_command(void) {
     return __grimpalm_context.launch_command;
 }

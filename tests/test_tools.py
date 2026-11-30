@@ -264,6 +264,12 @@ class ArmImageTests(unittest.TestCase):
         self.assertEqual(database.resource("code", 1).data, read_bytes(LauncherTests.binary))
         self.assertEqual(database.resource("tAIN", 1000).data, b"Program\0")
         self.assertEqual(database.kind, b"appl")
+        self.assertEqual(database.resource("Smrt", 1000).data, b"\0\0\0\1")
+        legacy = os.path.join(self.directory, "legacy.prc")
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkprc.py"), legacy, "--arm", image,
+                        "--name", "Program", "--creator", "Test", "--legacy-input-area"],
+                       check=True, capture_output=True)
+        self.assertIsNone(prc.read(legacy).resource("Smrt", 1000))
 
 
 @unittest.skipUnless(LLVM and fakepalm, "needs clang, ld.lld and the unicorn module")

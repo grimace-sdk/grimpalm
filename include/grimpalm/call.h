@@ -67,6 +67,7 @@ uint32_t grimpalm_trap(uint16_t trap, const grimpalm_arguments *arguments);
 void *grimpalm_trap_pointer(uint16_t trap, const grimpalm_arguments *arguments);
 uint32_t grimpalm_selector_trap(uint16_t trap, uint16_t selector, const grimpalm_arguments *arguments);
 void *grimpalm_selector_trap_pointer(uint16_t trap, uint16_t selector, const grimpalm_arguments *arguments);
+uint32_t grimpalm_library_trap(uint16_t trap, const grimpalm_arguments *arguments);
 uint16_t grimpalm_launch_command(void);
 void *grimpalm_launch_parameters(void);
 uint16_t grimpalm_launch_flags(void);

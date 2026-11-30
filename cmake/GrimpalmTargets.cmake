@@ -4,7 +4,7 @@ set(GRIMPALM_DATA_BASE 0x40000000)
 
 function(grimpalm_add_executable target)
     cmake_parse_arguments(PARSE_ARGV 1 APP
-        "EXCLUDE_FROM_ALL;STARTUP_ALERTS" "NAME;CREATOR;TYPE;VERSION;DATABASE_NAME;OUTPUT;ICON;SMALL_ICON;CHUNK_SIZE" "RESOURCES"
+        "EXCLUDE_FROM_ALL;STARTUP_ALERTS;LEGACY_INPUT_AREA" "NAME;CREATOR;TYPE;VERSION;DATABASE_NAME;OUTPUT;ICON;SMALL_ICON;CHUNK_SIZE" "RESOURCES"
     )
     if(NOT APP_CREATOR)
         message(FATAL_ERROR "grimpalm_add_executable(${target}) needs a CREATOR code")
@@ -54,6 +54,9 @@ function(grimpalm_add_executable target)
             list(APPEND dependencies "${path}")
         endif()
     endforeach()
+    if(APP_LEGACY_INPUT_AREA)
+        list(APPEND prc_options "--legacy-input-area")
+    endif()
     if(APP_DATABASE_NAME)
         list(APPEND prc_options "--database-name=${APP_DATABASE_NAME}")
     endif()

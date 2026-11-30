@@ -21,7 +21,9 @@ check-launcher:
 check-examples: examples
 	for prc in build/examples-$(DEVICE)/*.prc; do $(PYTHON) tools/prc.py check $$prc || exit 1; done
 	if $(PYTHON) -c "import unicorn" 2>/dev/null; then \
-		for prc in build/examples-$(DEVICE)/*.prc; do $(PYTHON) tests/fakepalm.py $$prc || exit 1; done; \
+		for prc in build/examples-$(DEVICE)/*.prc; do \
+			for area in pins palmone none; do $(PYTHON) tests/fakepalm.py --input-area $$area $$prc || exit 1; done; \
+		done; \
 	else echo "unicorn is not installed: not running the examples against tests/fakepalm.py"; fi
 
 launcher:

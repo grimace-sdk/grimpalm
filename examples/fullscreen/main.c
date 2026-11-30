@@ -59,6 +59,13 @@ static UInt32 pins_version;
 static UInt32 input_area_flags;
 static UInt32 rom_version;
 static int has_pins;
+static int has_palmone_pins;
+static int has_status_library;
+static UInt16 pin_library;
+static UInt16 status_library;
+static Boolean pin_library_loaded;
+static Boolean status_library_loaded;
+static Err last_status_error;
 static int cursor_x;
 static int cursor_y;
 static int pen_x = -1;
@@ -147,7 +154,17 @@ static void compose_text(void) {
     append(text[2], "X");
     append_number(text[2], display.extent_y);
     append(text[3], "AREA ");
-    if (has_pins) {
+    if (has_palmone_pins) {
+        append(text[3], "PALMONE ");
+        append_number(text[3], PinGetInputAreaState(pin_library));
+        append(text[3], " SET ");
+        append_number(text[3], requested_area_state);
+        append(text[3], " ERR ");
+        append_hex(text[3], last_area_error, 4);
+        append(text[3], has_status_library ? " BAR " : " NOBAR ");
+        append_hex(text[3], last_status_error, 4);
+    } else if (has_pins) {
+        append(text[3], "PINS ");
         append_number(text[3], PINGetInputAreaState());
         append(text[3], " TRIGGER ");
         append_number(text[3], PINGetInputTriggerState());
@@ -158,7 +175,7 @@ static void compose_text(void) {
         append(text[3], "/");
         append_hex(text[3], last_trigger_error, 4);
     } else {
-        append(text[3], "NO PINS");
+        append(text[3], "NONE");
     }
     append(text[4], "KEY ");
     append_hex(text[4], (UInt32)last_key, 4);
@@ -256,7 +273,54 @@ static void draw_frame(void) {
     }
 }
 
+static void set_palmone_input_area(int closed) {
+    if (closed) {
+        last_area_error = PinSetInputAreaState(pin_library, aiaInputAreaHide);
+        requested_area_state = aiaInputAreaHide;
+        if (has_status_library) {
+            last_status_error = StatLibHide(status_library);
+        }
+    } else {
+        if (has_status_library) {
+            last_status_error = StatLibShow(status_library);
+        }
+        last_area_error = PinSetInputAreaState(pin_library, aiaInputAreaShow);
+        requested_area_state = aiaInputAreaShow;
+    }
+}
+
+static void open_palmone_libraries(void) {
+    UInt32 version = 0;
+    if (FtrGet(pinLibCreator, pinFtrNumVersion, &version) == errNone) {
+        last_area_error = PalmOneLibraryOpen(pinLibName, pinLibCreator, &pin_library, &pin_library_loaded);
+        has_palmone_pins = last_area_error == errNone;
+    }
+    if (has_palmone_pins && FtrGet(statLibCreator, statFtrNumVersion, &version) == errNone) {
+        last_status_error = PalmOneLibraryOpen(statLibName, statLibCreator, &status_library, &status_library_loaded);
+        has_status_library = last_status_error == errNone;
+    }
+}
+
+static void close_palmone_libraries(void) {
+    if (has_status_library) {
+        StatLibClose(status_library);
+        if (status_library_loaded) {
+            SysLibRemove(status_library);
+        }
+    }
+    if (has_palmone_pins) {
+        PinLibClose(pin_library);
+        if (pin_library_loaded) {
+            SysLibRemove(pin_library);
+        }
+    }
+}
+
 static void set_input_area(UInt16 state) {
+    if (has_palmone_pins) {
+        set_palmone_input_area(state == pinInputAreaClosed);
+        return;
+    }
     if (!has_pins || !form) {
         return;
     }
@@ -276,6 +340,14 @@ static void open_full_screen(void) {
     if (FtrGet(sysFtrCreator, sysFtrNumInputAreaFlags, &input_area_flags)) {
         input_area_flags = 0;
     }
+#ifdef FULLSCREEN_NO_INPUT_AREA_CALLS
+    has_pins = 0;
+#else
+    if (!has_pins) {
+        PROBE("palmOne libraries");
+        open_palmone_libraries();
+    }
+#endif
     PROBE("FrmNewForm");
     form = FrmNewForm(FORM_ID, "", 0, 0, 160, 160, false, 0, 0, 0);
     if (!form) {
@@ -340,6 +412,10 @@ static int display_changed(void) {
 }
 
 static void close_full_screen(void) {
+    if (has_palmone_pins) {
+        set_palmone_input_area(0);
+        close_palmone_libraries();
+    }
     if (has_pins) {
         if (pins_version >= pinAPIVersion1_1) {
             StatShow();
@@ -369,6 +445,11 @@ static void move_cursor(int dx, int dy) {
 }
 
 static void toggle_input_area(void) {
+    if (has_palmone_pins) {
+        UInt16 state = PinGetInputAreaState(pin_library);
+        set_palmone_input_area(state == aiaInputAreaShow || state == aiaInputAreaLegacyMode);
+        return;
+    }
     if (has_pins) {
         set_input_area(PINGetInputAreaState() == pinInputAreaOpen ? pinInputAreaClosed : pinInputAreaOpen);
     }

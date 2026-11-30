@@ -117,3 +117,30 @@ void PrefSetAppPreferences(UInt32 creator, UInt16 id, Int16 version, const void 
     grimpalm_push8(&arguments, saved);
     grimpalm_trap(sysTrapPrefSetAppPreferences, &arguments);
 }
+
+Err SysLibFind(const Char *nameP, UInt16 *refNumP) {
+    UInt8 reference[2] = {0};
+    grimpalm_arguments arguments = {0};
+    grimpalm_push_pointer(&arguments, nameP);
+    grimpalm_push_pointer(&arguments, reference);
+    Err error = (Err)grimpalm_trap(sysTrapSysLibFind, &arguments);
+    *refNumP = grimpalm_read16(reference);
+    return error;
+}
+
+Err SysLibLoad(UInt32 libType, UInt32 libCreator, UInt16 *refNumP) {
+    UInt8 reference[2] = {0};
+    grimpalm_arguments arguments = {0};
+    grimpalm_push32(&arguments, libType);
+    grimpalm_push32(&arguments, libCreator);
+    grimpalm_push_pointer(&arguments, reference);
+    Err error = (Err)grimpalm_trap(sysTrapSysLibLoad, &arguments);
+    *refNumP = grimpalm_read16(reference);
+    return error;
+}
+
+Err SysLibRemove(UInt16 refNum) {
+    grimpalm_arguments arguments = {0};
+    grimpalm_push16(&arguments, refNum);
+    return (Err)grimpalm_trap(sysTrapSysLibRemove, &arguments);
+}

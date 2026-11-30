@@ -79,6 +79,12 @@
 #define sysTrapSndStreamSetVolume 0xA460
 #define sysTrapSndPlaySystemSound 0xA234
 #define sysTrapPinsDispatch 0xA470
+#define sysTrapSysLibFind 0xA0BA
+#define sysTrapSysLibRemove 0xA0B8
+#define sysTrapSysLibLoad 0xA2AC
+#define sysLibTrapOpen 0xA801
+#define sysLibTrapClose 0xA802
+#define sysLibTrapCustom 0xA805
 
 #define HDSelectorBmpGetVersion 1
 #define HDSelectorBmpGetDensity 3

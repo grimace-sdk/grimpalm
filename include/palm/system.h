@@ -62,6 +62,13 @@ Err FtrUnregister(UInt32 creator, UInt16 featureNum);
 Err FtrPtrNew(UInt32 creator, UInt16 featureNum, UInt32 size, void **newPtrP);
 Err FtrPtrFree(UInt32 creator, UInt16 featureNum);
 
+#define sysErrLibNotFound 0x050A
+#define sysFileTLibrary PALM_CODE('l', 'i', 'b', 'r')
+
+Err SysLibFind(const Char *nameP, UInt16 *refNumP);
+Err SysLibLoad(UInt32 libType, UInt32 libCreator, UInt16 *refNumP);
+Err SysLibRemove(UInt16 refNum);
+
 UInt16 SysTicksPerSecond(void);
 Int16 SysRandom(Int32 newSeed);
 Err SysTaskDelay(Int32 delay);

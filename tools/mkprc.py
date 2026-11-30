@@ -19,6 +19,7 @@ ALERT_REQUIRES_ARM = 1000
 ALERT_NO_MEMORY = 1001
 APPLICATION_ICON = 1000
 SMALL_ICON = 1001
+SMART_AIA_AWARE = 1
 LARGE_ICON_SIZE = (32, 22)
 SMALL_ICON_SIZE = (15, 9)
 
@@ -88,6 +89,8 @@ def build(arguments):
         prc.Resource("Talt", ALERT_REQUIRES_ARM, alert(arguments.name, "%s needs Palm OS 5 on an ARM processor." % arguments.name)),
         prc.Resource("Talt", ALERT_NO_MEMORY, alert(arguments.name, "There is not enough memory to start %s." % arguments.name)),
     ]
+    if not arguments.legacy_input_area:
+        resources.append(prc.Resource("Smrt", 1000, struct.pack(">I", SMART_AIA_AWARE)))
     if header.flags & armres.FLAG_STARTUP_ALERTS:
         resources.append(prc.Resource("Talt", armres.STARTUP_ALERT, alert(arguments.name, "Step: ^1", kind=ALERT_INFORMATION)))
     for kind, identifier, path in arguments.resource or []:
@@ -117,6 +120,8 @@ def main():
     parser.add_argument("--icon", help="PNG for the launcher icon, scaled to 32x22 and 64x44")
     parser.add_argument("--small-icon", help="PNG for the list view icon, scaled to 15x9 and 30x18")
     parser.add_argument("--launcher", default=DEFAULT_LAUNCHER)
+    parser.add_argument("--legacy-input-area", action="store_true",
+                        help="leave out the 'Smrt' resource, so palmOne devices keep the input area open and locked")
     parser.add_argument("--stack-size", type=int, default=4096)
     parser.add_argument("--heap-size", type=int, default=4096)
     parser.add_argument("--timestamp", type=int, help="creation time as a Palm OS timestamp, for reproducible output")
