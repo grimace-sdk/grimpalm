@@ -168,6 +168,15 @@ The headers are written from PalmSource's public documentation: the Palm OS Prog
 
 No emulator runs Palm OS 5 ARM code: POSE, CloudpilotEmu and Mu are 68k, and Palm's Simulator runs PACE natives as Windows DLLs. A real device is the test.
 
+On a Tungsten T3 (Palm OS 5.2.1):
+
+- `fullscreen.prc` and `chunked.prc` launch, run and exit: the 68k launcher, `PceNativeCall`, the loader, code gathered and relocated in feature memory, drawing straight into the screen bitmap without flicker, pen and 5-way input.
+- With the `'Smrt'` resource, `fullscreen.prc` closes the input area and hides the status bar through palmOne's `PinLib` and `StatusBarMgrLib`, called through the runtime's 68k function, and runs at 320x480. It follows the slider in and out, resizing as the screen does.
+- `smartonly.prc` shows that the `'Smrt'` resource alone gives the status bar with a working input area button.
+- Before the fixes: calling `MemPtrOwner` gave "Sys 0505 (0, 23)", and without `'Smrt'` the input area stayed open with its button disabled.
+
+Not yet tried on hardware: PalmSource's Pen Input Manager path (Palm OS Garnet devices), sound, a program over 64 KB, and `MemChunkNew` for large allocations.
+
 ## 68k
 
 Palm OS 4 devices such as the m500 (16-level grey) and m505 (colour), 160x160 on a Dragonball VZ, need 68k code. That needs:
