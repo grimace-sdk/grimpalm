@@ -134,6 +134,9 @@ class FakePalm:
         self.chunks = {}
         self.features = {}
         self.storage_writes = 0
+        self.area_state = 0
+        self.trigger_state = 0
+        self.dia_policy = 0
         self.feature_allocations = 0
         self.events = list(events)
         self.queue = []
@@ -325,12 +328,12 @@ class FakePalm:
         if trap == 0xA20B:
             x, y = arguments.long(), arguments.long()
             self.unicorn.mem_write(x, struct.pack(">h", 160))
-            self.unicorn.mem_write(y, struct.pack(">h", 240))
+            self.unicorn.mem_write(y, struct.pack(">h", 240 if self.area_state == 1 else 160))
             return 0
         if trap == 0xA300:
             arguments.long()
             bounds = struct.unpack(">hhhh", self.read(arguments.long(), 8))
-            if bounds != (0, 0, 160, 240):
+            if bounds not in ((0, 0, 160, 240), (0, 0, 160, 160)):
                 raise FakePalmError("WinSetBounds to %s" % (bounds,))
             return 0
         if trap == 0xA200:
@@ -381,11 +384,25 @@ class FakePalm:
                 return 0
             if selector == 14:
                 arguments.long()
-                arguments.word()
+                self.dia_policy = arguments.word()
                 return 0
-            if selector in (0, 2):
-                arguments.word()
+            if selector == 0:
+                state = arguments.word()
+                if state not in (0, 1):
+                    return 0x5001
+                if state == 1 and (self.dia_policy != 1 or self.trigger_state != 0):
+                    return 0
+                self.area_state = state
                 return 0
+            if selector == 1:
+                return self.area_state
+            if selector == 2:
+                self.trigger_state = arguments.word()
+                if self.trigger_state == 1:
+                    self.area_state = 0
+                return 0
+            if selector == 3:
+                return self.trigger_state
             if selector in (16, 17):
                 return 0
             raise FakePalmError("PinsDispatch selector %s" % selector)
@@ -511,6 +528,7 @@ def main():
     parser.add_argument("--command", type=int, default=0)
     parser.add_argument("--screenshot")
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--toggle", action="store_true", help="press the navigator's select before the end")
     parser.add_argument("--native", action="store_true", help="call the ARM code directly, not through the 68k launcher")
     arguments = parser.parse_args()
     events = [event(NIL_EVENT)] * 3 + [
@@ -519,6 +537,9 @@ def main():
         event(PEN_DOWN_EVENT, x=40, y=60, pen_down=1),
         event(NIL_EVENT), event(NIL_EVENT),
     ]
+    if arguments.toggle:
+        events += [event(KEY_DOWN_EVENT, character=0x0503, key_code=0x1010, modifiers=0x0008), event(NIL_EVENT),
+                   event(NIL_EVENT)]
     if arguments.screenshot:
         events.append(event(NIL_EVENT))
     else:
