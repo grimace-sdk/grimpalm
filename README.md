@@ -102,7 +102,7 @@ The code image is the ELF's code and read-only data, linked at 0, then its initi
 - Palm OS keeps its own value in `r9`, so every call into the system goes through `__grimpalm_call_68k` in `runtime/arm/start.S`, which puts the system's back for the call.
 - Relocations are pointers in initialised data: to data, code or read-only data. They're applied to the copy in the heap at every launch.
 - Pointers in read-only data (`const char *const names[]`) live with the code, which can't be patched in the resource: `DmWrite` is documented for databases open for writing, and Palm OS opens the application read-only. So code with such pointers, or code over one chunk (the chunks aren't contiguous), is copied into feature memory (`FtrPtrNew`, the storage heap) with `DmWrite`, relocated on the way, run from there and freed on exit. Code with neither runs in place.
-- Palm OS documents feature memory chunks as at most 64 KB. When `FtrPtrNew` refuses the image, the loader copies it into the dynamic heap instead (`MemChunkNew` with the allow-large flag), relocates it there directly, and reads 64 KB or more of other memory through the data cache, so the copy reaches memory before it runs. `tools/mkarm.py` warns when an image is over 64 KB. `grimpalm_code_location()` says where the code ended up: in place, feature memory or the heap. The loader and startup code are linked first and `tools/mkarm.py` refuses a chunk size that doesn't hold them, so they always run from `ARMC` 1.
+- Palm OS documents feature memory chunks as at most 64 KB, but on the Tungsten T3 `FtrPtrNew` gives more. When `FtrPtrNew` refuses the image, the loader copies it into the dynamic heap instead (`MemChunkNew` with the allow-large flag), relocates it there directly, and reads 64 KB or more of other memory through the data cache, so the copy reaches memory before it runs. `tools/mkarm.py` warns when an image is over 64 KB. `grimpalm_code_location()` says where the code ended up: in place, feature memory or the heap. The loader and startup code are linked first and `tools/mkarm.py` refuses a chunk size that doesn't hold them, so they always run from `ARMC` 1.
 - Memory: `malloc` uses `MemPtrNew` up to 65000 bytes and `MemChunkNew` with the allow-large flag above that, owned by the application (its owner ID comes from the `SysAppInfoType` the launcher passes). `PilotMain` returning frees whatever is left.
 - PACE refuses traps the reference lists as for system use only, with the alert "Sys 0505 (0, n)", where `0505` is `sysErrNotAllowed` and `n` is the trap number less `0xA000`. The runtime calls none of them except `MemChunkNew` (large allocations only, which PalmOSGlue's `MemGluePtrNew` also relies on) and `MemChunkFree` (what `MemPtrFree` is).
 
@@ -178,7 +178,10 @@ On a Tungsten T3 (Palm OS 5.2.1):
 - `smartonly.prc` shows that the `'Smrt'` resource alone gives the status bar with a working input area button.
 - Before the fixes: calling `MemPtrOwner` gave "Sys 0505 (0, 23)", and without `'Smrt'` the input area stayed open with its button disabled.
 
-Not yet tried on hardware: PalmSource's Pen Input Manager path (Palm OS Garnet devices), sound, a program over 64 KB, and `MemChunkNew` for large allocations.
+- `memory.prc`: `FtrPtrNew` allocates 100 KB, over the documented 64 KB, and code runs from it; `MemChunkNew` with the allow-large flag is allowed under PACE, and code runs from it too; `MemPtrNew` refuses 100 KB. The dynamic heap has about 11 MB free.
+- Dots (129 KB of code in 3 chunks, about 1 MB of drawing buffers from `MemChunkNew`, a `BmpCreate` frame) runs and is responsive, and its sound stream plays through the ARM-native callback and the stub that sets `r9`.
+
+Not yet tried on hardware: PalmSource's Pen Input Manager path (Palm OS Garnet devices).
 
 ## 68k
 
