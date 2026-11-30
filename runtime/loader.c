@@ -1,0 +1,264 @@
+#include <stdint.h>
+
+#include "grimpalm/image.h"
+
+#define LOADER __attribute__((section(".text.grimpalm_start.loader"), noinline))
+#define TRAP_NUMBER_MASK 0x0FFF
+#define WANT_A0 0x10000000
+#define TRAP_MEM_CHUNK_NEW 0xA011
+#define TRAP_MEM_CHUNK_FREE 0xA012
+#define TRAP_MEM_PTR_NEW 0xA013
+#define TRAP_MEM_PTR_OWNER 0xA017
+#define TRAP_MEM_HANDLE_LOCK 0xA021
+#define TRAP_MEM_HANDLE_UNLOCK 0xA022
+#define TRAP_MEM_MOVE 0xA026
+#define TRAP_MEM_SET 0xA027
+#define TRAP_DM_GET_RESOURCE 0xA05F
+#define TRAP_DM_RELEASE_RESOURCE 0xA061
+#define TRAP_DM_WRITE 0xA076
+#define TRAP_FTR_PTR_NEW 0xA35A
+#define TRAP_FTR_PTR_FREE 0xA35B
+#define SMALL_ALLOCATION_LIMIT 65000
+#define CHUNK_FLAG_NON_MOVABLE 0x0200
+#define CHUNK_FLAG_ALLOW_LARGE 0x1000
+
+typedef struct system_access {
+    const void *emulation_state;
+    grimpalm_call_68k_function *call_68k;
+} system_access;
+
+LOADER static void put16(uint8_t *at, uint32_t value) {
+    at[0] = (uint8_t)(value >> 8);
+    at[1] = (uint8_t)value;
+}
+
+LOADER static void put32(uint8_t *at, uint32_t value) {
+    at[0] = (uint8_t)(value >> 24);
+    at[1] = (uint8_t)(value >> 16);
+    at[2] = (uint8_t)(value >> 8);
+    at[3] = (uint8_t)value;
+}
+
+LOADER static uint32_t get16(const uint8_t *at) {
+    return ((uint32_t)at[0] << 8) | at[1];
+}
+
+LOADER static uint32_t get32(const uint8_t *at) {
+    return ((uint32_t)at[0] << 24) | ((uint32_t)at[1] << 16) | ((uint32_t)at[2] << 8) | at[3];
+}
+
+LOADER static uint32_t get_native32(const uint8_t *at) {
+    return (uint32_t)at[0] | ((uint32_t)at[1] << 8) | ((uint32_t)at[2] << 16) | ((uint32_t)at[3] << 24);
+}
+
+LOADER static uint32_t call_trap(const system_access *system, uint32_t trap, const uint8_t *arguments, uint32_t size) {
+    return system->call_68k(system->emulation_state, trap & TRAP_NUMBER_MASK, arguments, size);
+}
+
+LOADER static void *call_trap_pointer(const system_access *system, uint32_t trap, const uint8_t *arguments,
+                                      uint32_t size) {
+    return (void *)system->call_68k(system->emulation_state, trap & TRAP_NUMBER_MASK, arguments, size | WANT_A0);
+}
+
+LOADER static void free_chunk(const system_access *system, void *chunk) {
+    uint8_t arguments[4];
+    put32(arguments, (uint32_t)chunk);
+    call_trap(system, TRAP_MEM_CHUNK_FREE, arguments, 4);
+}
+
+LOADER static uint16_t find_owner(const system_access *system) {
+    uint8_t arguments[4];
+    put32(arguments, 4);
+    void *probe = call_trap_pointer(system, TRAP_MEM_PTR_NEW, arguments, 4);
+    if (!probe) {
+        return 0;
+    }
+    put32(arguments, (uint32_t)probe);
+    uint16_t owner = (uint16_t)call_trap(system, TRAP_MEM_PTR_OWNER, arguments, 4);
+    free_chunk(system, probe);
+    return owner;
+}
+
+LOADER static void *allocate(const system_access *system, uint32_t size, uint16_t owner) {
+    uint8_t arguments[8];
+    if (size <= SMALL_ALLOCATION_LIMIT) {
+        put32(arguments, size);
+        return call_trap_pointer(system, TRAP_MEM_PTR_NEW, arguments, 4);
+    }
+    put16(arguments, 0);
+    put32(arguments + 2, size);
+    put16(arguments + 6, CHUNK_FLAG_NON_MOVABLE | CHUNK_FLAG_ALLOW_LARGE | (owner & 0x0F));
+    return call_trap_pointer(system, TRAP_MEM_CHUNK_NEW, arguments, 8);
+}
+
+LOADER static void move_memory(const system_access *system, void *destination, const void *source, uint32_t size) {
+    uint8_t arguments[12];
+    put32(arguments, (uint32_t)destination);
+    put32(arguments + 4, (uint32_t)source);
+    put32(arguments + 8, size);
+    call_trap(system, TRAP_MEM_MOVE, arguments, 12);
+}
+
+LOADER static void clear_memory(const system_access *system, void *destination, uint32_t size) {
+    uint8_t arguments[10];
+    put32(arguments, (uint32_t)destination);
+    put32(arguments + 4, size);
+    arguments[8] = 0;
+    arguments[9] = 0;
+    call_trap(system, TRAP_MEM_SET, arguments, 10);
+}
+
+LOADER static uint32_t write_storage(const system_access *system, void *chunk, uint32_t offset, const void *source,
+                                     uint32_t size) {
+    uint8_t arguments[16];
+    put32(arguments, (uint32_t)chunk);
+    put32(arguments + 4, offset);
+    put32(arguments + 8, (uint32_t)source);
+    put32(arguments + 12, size);
+    return call_trap(system, TRAP_DM_WRITE, arguments, 16) & 0xFFFF;
+}
+
+LOADER static void free_code_feature(const system_access *system, uint32_t creator) {
+    uint8_t arguments[6];
+    put32(arguments, creator);
+    put16(arguments + 4, GRIMPALM_CODE_FEATURE);
+    call_trap(system, TRAP_FTR_PTR_FREE, arguments, 6);
+}
+
+LOADER static uint8_t *gather_chunks(const system_access *system, const grimpalm_image_header *header) {
+    uint8_t arguments[14];
+    uint8_t block_pointer[4];
+    free_code_feature(system, header->creator);
+    put32(arguments, header->creator);
+    put16(arguments + 4, GRIMPALM_CODE_FEATURE);
+    put32(arguments + 6, header->image_size);
+    put32(arguments + 10, (uint32_t)block_pointer);
+    if (call_trap(system, TRAP_FTR_PTR_NEW, arguments, 14) & 0xFFFF) {
+        return 0;
+    }
+    uint8_t *block = (uint8_t *)get32(block_pointer);
+    for (uint32_t chunk = 0; chunk < header->chunk_count; chunk++) {
+        put32(arguments, header->resource_type);
+        put16(arguments + 4, header->first_resource_id + chunk);
+        void *handle = call_trap_pointer(system, TRAP_DM_GET_RESOURCE, arguments, 6);
+        if (!handle) {
+            free_code_feature(system, header->creator);
+            return 0;
+        }
+        put32(arguments, (uint32_t)handle);
+        const uint8_t *source = call_trap_pointer(system, TRAP_MEM_HANDLE_LOCK, arguments, 4);
+        uint32_t offset = chunk * header->chunk_size;
+        uint32_t size = header->image_size - offset;
+        if (size > header->chunk_size) {
+            size = header->chunk_size;
+        }
+        uint32_t error = write_storage(system, block, offset, source, size);
+        call_trap(system, TRAP_MEM_HANDLE_UNLOCK, arguments, 4);
+        call_trap(system, TRAP_DM_RELEASE_RESOURCE, arguments, 4);
+        if (error) {
+            free_code_feature(system, header->creator);
+            return 0;
+        }
+    }
+    return block;
+}
+
+LOADER static int relocate(const system_access *system, const grimpalm_image_header *header, uint8_t *code_base,
+                           uint8_t *data_block) {
+    const grimpalm_relocation *relocations =
+        (const grimpalm_relocation *)(code_base + header->relocation_offset);
+    for (uint32_t index = 0; index < header->relocation_count; index++) {
+        uint32_t location = relocations[index].location;
+        uint32_t value = relocations[index].value;
+        if (value >= header->data_link_base) {
+            value = (uint32_t)data_block + (value - header->data_link_base);
+        } else {
+            value = (uint32_t)code_base + value;
+        }
+        uint8_t bytes[4];
+        bytes[0] = (uint8_t)value;
+        bytes[1] = (uint8_t)(value >> 8);
+        bytes[2] = (uint8_t)(value >> 16);
+        bytes[3] = (uint8_t)(value >> 24);
+        if (location & GRIMPALM_RELOCATION_IN_CODE) {
+            uint32_t offset = location & ~GRIMPALM_RELOCATION_IN_CODE;
+            if (get_native32(code_base + offset) != value && write_storage(system, code_base, offset, bytes, 4)) {
+                return 0;
+            }
+        } else {
+            uint8_t *target = data_block + location;
+            target[0] = bytes[0];
+            target[1] = bytes[1];
+            target[2] = bytes[2];
+            target[3] = bytes[3];
+        }
+    }
+    return 1;
+}
+
+LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch, grimpalm_call_68k_function *call_68k,
+                             uint8_t *code_base, uint32_t system_static_base) {
+    system_access system;
+    system.emulation_state = emulation_state;
+    system.call_68k = call_68k;
+    const grimpalm_image_header *header = (const grimpalm_image_header *)(code_base + GRIMPALM_HEADER_OFFSET);
+    if (header->magic != GRIMPALM_IMAGE_MAGIC || header->version != GRIMPALM_IMAGE_VERSION) {
+        return 0;
+    }
+    uint16_t code_in_feature = 0;
+    if (header->chunk_count > 1) {
+        code_base = gather_chunks(&system, header);
+        if (!code_base) {
+            return 0;
+        }
+        header = (const grimpalm_image_header *)(code_base + GRIMPALM_HEADER_OFFSET);
+        code_in_feature = 1;
+    }
+    uint16_t owner = find_owner(&system);
+    uint32_t block_size = header->data_size + header->bss_size;
+    uint8_t *block = allocate(&system, block_size, owner);
+    if (!block) {
+        if (code_in_feature) {
+            free_code_feature(&system, header->creator);
+        }
+        return 0;
+    }
+    move_memory(&system, block, code_base + header->data_offset, header->data_size);
+    clear_memory(&system, block + header->data_size, header->bss_size);
+    if (!relocate(&system, header, code_base, block)) {
+        free_chunk(&system, block);
+        if (code_in_feature) {
+            free_code_feature(&system, header->creator);
+        }
+        return 0;
+    }
+    grimpalm_context *context = (grimpalm_context *)block;
+    context->emulation_state = emulation_state;
+    context->call_68k = call_68k;
+    context->system_static_base = system_static_base;
+    context->code_base = code_base;
+    context->data_block = block;
+    context->data_block_size = block_size;
+    context->memory_owner = owner;
+    context->code_in_feature = code_in_feature;
+    context->creator = header->creator;
+    if (launch) {
+        context->launch_command = (uint16_t)get16(launch);
+        context->launch_parameters = (void *)get32(launch + 2);
+        context->launch_flags = (uint16_t)get16(launch + 6);
+    }
+    return block;
+}
+
+LOADER void __grimpalm_unload(uint8_t *block) {
+    grimpalm_context *context = (grimpalm_context *)block;
+    system_access system;
+    system.emulation_state = context->emulation_state;
+    system.call_68k = context->call_68k;
+    uint16_t code_in_feature = context->code_in_feature;
+    uint32_t creator = context->creator;
+    free_chunk(&system, block);
+    if (code_in_feature) {
+        free_code_feature(&system, creator);
+    }
+}
