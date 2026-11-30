@@ -35,6 +35,7 @@ M68K_STACK_TOP = 0x60010000
 M68K_STACK_SIZE = 0x00010000
 M68K_FINISHED = 0x60020000
 APP_INFO = 0x00200400
+APP_OWNER = 3
 SYSTEM_STATIC_BASE = 0xC0FFEE00
 SCREEN_WIDTH = 320
 SCREEN_HEIGHT = 480
@@ -49,6 +50,24 @@ APP_STOP_EVENT = 22
 NIL_EVENT = 0
 PEN_DOWN_EVENT = 1
 KEY_DOWN_EVENT = 4
+
+SYSTEM_USE_ONLY_TRAPS = {
+    0xA000, 0xA001, 0xA003, 0xA006, 0xA00F, 0xA010, 0xA011, 0xA012, 0xA015, 0xA017, 0xA01D, 0xA01F,
+    0xA02A, 0xA02C, 0xA02E, 0xA034, 0xA03C, 0xA03D, 0xA040, 0xA04D, 0xA08A, 0xA08B, 0xA08D, 0xA08F,
+    0xA090, 0xA091, 0xA094, 0xA095, 0xA096, 0xA097, 0xA098, 0xA099, 0xA09A, 0xA09B, 0xA09C, 0xA09D,
+    0xA09E, 0xA0A1, 0xA0A2, 0xA0A3, 0xA0A4, 0xA0A5, 0xA0A6, 0xA0AA, 0xA0AE, 0xA0AF, 0xA0B0, 0xA0B1,
+    0xA0B2, 0xA0B5, 0xA0B7, 0xA0B9, 0xA0BB, 0xA0BD, 0xA0BE, 0xA0BF, 0xA0C3, 0xA0C4, 0xA0D0, 0xA0DB,
+    0xA0DC, 0xA0EB, 0xA0EC, 0xA0ED, 0xA0EE, 0xA0EF, 0xA0F0, 0xA0F1, 0xA0F2, 0xA0F3, 0xA0F4, 0xA0F8,
+    0xA11A, 0xA11F, 0xA120, 0xA123, 0xA126, 0xA12A, 0xA12E, 0xA176, 0xA177, 0xA1A6, 0xA1A7, 0xA1A8,
+    0xA1AF, 0xA1F9, 0xA1FA, 0xA1FB, 0xA202, 0xA203, 0xA205, 0xA230, 0xA231, 0xA269, 0xA26E, 0xA26F,
+    0xA270, 0xA272, 0xA273, 0xA275, 0xA276, 0xA279, 0xA27E, 0xA27F, 0xA293, 0xA2B9, 0xA2BA, 0xA2BB,
+    0xA2BC, 0xA2BD, 0xA2BE, 0xA2BF, 0xA2C0, 0xA2C1, 0xA2C2, 0xA2C8, 0xA2C9, 0xA2CA, 0xA2CB, 0xA304,
+    0xA307, 0xA310, 0xA325, 0xA329, 0xA32A, 0xA335, 0xA33B, 0xA344, 0xA34B, 0xA359, 0xA365, 0xA37D,
+    0xA3A7, 0xA3A8, 0xA438, 0xA439, 0xA43A, 0xA43B, 0xA43C, 0xA43E, 0xA43F, 0xA440, 0xA441, 0xA442,
+}
+ALLOWED_SYSTEM_USE_ONLY_TRAPS = {0xA011, 0xA012}
+MAXIMUM_FEATURE_CHUNK = 65536
+MEM_ERR_INVALID_PARAM = 0x0103
 
 
 class FakePalmError(Exception):
@@ -115,6 +134,7 @@ class FakePalm:
         self.chunks = {}
         self.features = {}
         self.storage_writes = 0
+        self.feature_allocations = 0
         self.events = list(events)
         self.queue = []
         self.ticks = 1000
@@ -128,6 +148,14 @@ class FakePalm:
         self.buffers.append(buffer)
         self.unicorn.mem_map_ptr(address, size, protection, ctypes.addressof(buffer))
         self.m68k.mem_map_ptr(address, size, UC_PROT_ALL, ctypes.addressof(buffer))
+
+    def read_string(self, address):
+        text = bytearray()
+        while True:
+            byte = self.read(address + len(text), 1)[0]
+            if not byte:
+                return text.decode("latin-1")
+            text.append(byte)
 
     def read(self, address, size):
         return bytes(self.unicorn.mem_read(address, size))
@@ -173,6 +201,8 @@ class FakePalm:
             trap = 0xA000 | trap_or_function
         else:
             trap, selector = self.decode_trampoline(trap_or_function)
+        if selector is None and trap in SYSTEM_USE_ONLY_TRAPS and trap not in ALLOWED_SYSTEM_USE_ONLY_TRAPS:
+            raise FakePalmError("Sys 0505 (0, %d): trap 0x%04x is for system use only" % (trap & 0xFFF, trap))
         result = self.dispatch(trap, selector, arguments)
         if arguments.position != size:
             raise FakePalmError("trap 0x%04x selector %s took %d argument bytes, the call passed %d" % (
@@ -191,8 +221,12 @@ class FakePalm:
         return struct.unpack_from(">H", code, 10)[0], code[7]
 
     def write_storage(self, chunk, offset, source, size):
-        if chunk not in self.chunks and chunk not in self.resources.values():
-            raise FakePalmError("DmWrite to 0x%x, which is not a storage chunk" % chunk)
+        if chunk in self.resources.values():
+            raise FakePalmError("DmWrite into resource 0x%x, in a database the system opened read-only" % chunk)
+        if chunk not in self.chunks or not self.chunks[chunk][1]:
+            raise FakePalmError("DmWrite to 0x%x, which is not the start of a storage chunk" % chunk)
+        if offset + size > self.chunks[chunk][0]:
+            raise FakePalmError("DmWrite of %d bytes at %d overruns a %d byte chunk" % (size, offset, self.chunks[chunk][0]))
         self.storage_writes += 1
         self.unicorn.mem_write(chunk + offset, self.read(source, size))
         return 0
@@ -213,13 +247,12 @@ class FakePalm:
         if trap == 0xA011:
             arguments.word()
             size = arguments.long()
-            arguments.word()
+            attributes = arguments.word()
+            if attributes & 0x0F != APP_OWNER:
+                raise FakePalmError("MemChunkNew for owner %d, not the application's %d" % (attributes & 0x0F, APP_OWNER))
             return self.allocate(size)
         if trap == 0xA012:
             return self.free(arguments.long())
-        if trap == 0xA017:
-            arguments.long()
-            return 3
         if trap == 0xA026:
             destination, source, size = arguments.long(), arguments.long(), arguments.long()
             self.unicorn.mem_write(destination, self.read(source, size))
@@ -245,8 +278,11 @@ class FakePalm:
             creator, number, size, pointer = arguments.long(), arguments.word(), arguments.long(), arguments.long()
             if (creator, number) in self.features:
                 return 0x0C03
+            if size == 0 or size > MAXIMUM_FEATURE_CHUNK:
+                return MEM_ERR_INVALID_PARAM
             address = self.allocate(size, storage=True)
             self.features[(creator, number)] = address
+            self.feature_allocations += 1
             self.unicorn.mem_write(pointer, struct.pack(">I", address))
             return 0
         if trap == 0xA35B:
@@ -356,6 +392,11 @@ class FakePalm:
         if trap == 0xA192:
             self.alerts.append(arguments.word())
             return 0
+        if trap == 0xA194:
+            identifier = arguments.word()
+            texts = [arguments.long() for _ in range(3)]
+            self.alerts.append((identifier, self.read_string(texts[0])))
+            return 0
         raise FakePalmError("trap 0x%04x is not faked" % trap)
 
     def on_m68k_trap(self, m68k, number, user_data):
@@ -383,6 +424,8 @@ class FakePalm:
                 raise FakePalmError("PceNativeCall passed 0x%x, not the application information" % user_data_pointer)
             result = self.run_native(function, user_data_pointer)
         else:
+            if trap in SYSTEM_USE_ONLY_TRAPS and trap not in ALLOWED_SYSTEM_USE_ONLY_TRAPS:
+                raise FakePalmError("Sys 0505 (0, %d): trap 0x%04x is for system use only" % (trap & 0xFFF, trap))
             result = self.dispatch(trap, None, arguments)
         self.calls.append((trap, None))
         m68k.reg_write(UC_M68K_REG_D0, (result or 0) & 0xFFFFFFFF)
@@ -390,7 +433,7 @@ class FakePalm:
         m68k.reg_write(UC_M68K_REG_PC, pc + 4)
 
     def launch(self, command=0, launch_flags=0x0E):
-        self.unicorn.mem_write(APP_INFO, struct.pack(">hIH", command, 0, launch_flags))
+        self.unicorn.mem_write(APP_INFO, struct.pack(">hIHIIIIIH", command, 0, launch_flags, 0, 0, 0, 0, 0, APP_OWNER))
         self.exited = False
         self.m68k.hook_add(UC_HOOK_INTR, self.on_m68k_trap)
         self.m68k.reg_write(UC_M68K_REG_SR, 0x0000)
@@ -411,7 +454,7 @@ class FakePalm:
 
     def run(self, command=0, launch_flags=0x0E):
         launch = self.allocate(32)
-        self.unicorn.mem_write(launch, struct.pack(">hIH", command, 0, launch_flags))
+        self.unicorn.mem_write(launch, struct.pack(">hIHIIIIIH", command, 0, launch_flags, 0, 0, 0, 0, 0, APP_OWNER))
         return self.run_native(self.resources[(b"ARMC", 1)], launch)
 
     def run_native(self, entry, launch):
@@ -483,6 +526,8 @@ def main():
     fake = FakePalm(prc.read(arguments.prc), events, trace=arguments.trace)
     result = fake.run(arguments.command) if arguments.native else fake.launch(arguments.command)
     print("returned %d after %d calls, %d storage writes" % (result, len(fake.calls), fake.storage_writes))
+    for alert in fake.alerts:
+        print("  alert %s" % (alert,))
     for line in fake.text[-4:]:
         print("  " + line)
     if arguments.screenshot:

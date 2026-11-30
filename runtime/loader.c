@@ -8,7 +8,8 @@
 #define TRAP_MEM_CHUNK_NEW 0xA011
 #define TRAP_MEM_CHUNK_FREE 0xA012
 #define TRAP_MEM_PTR_NEW 0xA013
-#define TRAP_MEM_PTR_OWNER 0xA017
+#define TRAP_FRM_CUSTOM_ALERT 0xA194
+#define APP_INFO_MEMORY_OWNER 28
 #define TRAP_MEM_HANDLE_LOCK 0xA021
 #define TRAP_MEM_HANDLE_UNLOCK 0xA022
 #define TRAP_MEM_MOVE 0xA026
@@ -67,17 +68,23 @@ LOADER static void free_chunk(const system_access *system, void *chunk) {
     call_trap(system, TRAP_MEM_CHUNK_FREE, arguments, 4);
 }
 
-LOADER static uint16_t find_owner(const system_access *system) {
-    uint8_t arguments[4];
-    put32(arguments, 4);
-    void *probe = call_trap_pointer(system, TRAP_MEM_PTR_NEW, arguments, 4);
-    if (!probe) {
+LOADER static uint16_t find_owner(const uint8_t *launch) {
+    if (!launch) {
         return 0;
     }
-    put32(arguments, (uint32_t)probe);
-    uint16_t owner = (uint16_t)call_trap(system, TRAP_MEM_PTR_OWNER, arguments, 4);
-    free_chunk(system, probe);
-    return owner;
+    return (uint16_t)(get16(launch + APP_INFO_MEMORY_OWNER) & 0x0F);
+}
+
+LOADER static void show_step(const system_access *system, const grimpalm_image_header *header, const char *step) {
+    if (!(header->flags & GRIMPALM_FLAG_STARTUP_ALERTS)) {
+        return;
+    }
+    uint8_t arguments[14];
+    put16(arguments, GRIMPALM_STARTUP_ALERT);
+    put32(arguments + 2, (uint32_t)step);
+    put32(arguments + 6, (uint32_t)"");
+    put32(arguments + 10, (uint32_t)"");
+    call_trap(system, TRAP_FRM_CUSTOM_ALERT, arguments, 14);
 }
 
 LOADER static void *allocate(const system_access *system, uint32_t size, uint16_t owner) {
@@ -254,6 +261,17 @@ LOADER static uint8_t *gather_chunks(const system_access *system, const grimpalm
     return block;
 }
 
+LOADER static int has_code_relocations(const grimpalm_image_header *header, const uint8_t *code_base) {
+    const grimpalm_relocation *relocations =
+        (const grimpalm_relocation *)(code_base + header->relocation_offset);
+    for (uint32_t index = 0; index < header->relocation_count; index++) {
+        if (relocations[index].location & GRIMPALM_RELOCATION_IN_CODE) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 LOADER static int relocate(const system_access *system, const grimpalm_image_header *header, uint8_t *code_base,
                            uint8_t *data_block) {
     const grimpalm_relocation *relocations =
@@ -286,15 +304,17 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
     if (header->magic != GRIMPALM_IMAGE_MAGIC || header->version != GRIMPALM_IMAGE_VERSION) {
         return 0;
     }
-    uint16_t owner = find_owner(&system);
+    show_step(&system, header, "loader started");
+    uint16_t owner = find_owner(launch);
     uint32_t block_size = header->data_size + header->bss_size;
     uint8_t *allocation = allocate(&system, block_size + DATA_ALIGNMENT, owner);
     if (!allocation) {
         return 0;
     }
+    show_step(&system, header, "globals allocated");
     uint8_t *block = (uint8_t *)(((uint32_t)allocation + DATA_ALIGNMENT - 1) & ~(uint32_t)(DATA_ALIGNMENT - 1));
     uint16_t code_in_feature = 0;
-    if (header->chunk_count > 1) {
+    if (header->chunk_count > 1 || has_code_relocations(header, code_base)) {
         uint8_t *gathered = gather_chunks(&system, header, block, owner);
         if (!gathered) {
             free_chunk(&system, allocation);
@@ -303,6 +323,7 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
         code_base = gathered;
         header = (const grimpalm_image_header *)(code_base + GRIMPALM_HEADER_OFFSET);
         code_in_feature = 1;
+        show_step(&system, header, "chunks gathered");
     }
     move_memory(&system, block, code_base + header->data_offset, header->data_size);
     clear_memory(&system, block + header->data_size, header->bss_size);
@@ -313,6 +334,7 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
         }
         return 0;
     }
+    show_step(&system, header, "relocated");
     grimpalm_context *context = (grimpalm_context *)block;
     context->emulation_state = emulation_state;
     context->call_68k = call_68k;
@@ -324,6 +346,7 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
     context->memory_owner = owner;
     context->code_in_feature = code_in_feature;
     context->creator = header->creator;
+    context->image_flags = header->flags;
     if (launch) {
         context->launch_command = (uint16_t)get16(launch);
         context->launch_parameters = (void *)get32(launch + 2);

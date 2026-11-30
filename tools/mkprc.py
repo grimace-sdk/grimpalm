@@ -13,6 +13,7 @@ CODE_ZERO = bytes.fromhex("00000030" "00000018" "00000008" "00000020" "0000" "3f
 DATA_ZERO = bytes.fromhex(
     "0000001f" "00000000" "00" "00000028" "00" "00000028" "00" "000000000000000000000000" "000000000000000000000000"
 )
+ALERT_INFORMATION = 0
 ALERT_ERROR = 3
 ALERT_REQUIRES_ARM = 1000
 ALERT_NO_MEMORY = 1001
@@ -87,6 +88,8 @@ def build(arguments):
         prc.Resource("Talt", ALERT_REQUIRES_ARM, alert(arguments.name, "%s needs Palm OS 5 on an ARM processor." % arguments.name)),
         prc.Resource("Talt", ALERT_NO_MEMORY, alert(arguments.name, "There is not enough memory to start %s." % arguments.name)),
     ]
+    if header.flags & armres.FLAG_STARTUP_ALERTS:
+        resources.append(prc.Resource("Talt", armres.STARTUP_ALERT, alert(arguments.name, "Step: ^1", kind=ALERT_INFORMATION)))
     for kind, identifier, path in arguments.resource or []:
         resources.append(prc.Resource(kind, int(identifier), open(path, "rb").read()))
     seen = set()

@@ -43,6 +43,12 @@ static void append_navigator(char *text, UInt16 code) {
 }
 #endif
 
+#ifdef FULLSCREEN_PROBE
+#define PROBE(step) FrmCustomAlert(1002, step, "", "")
+#else
+#define PROBE(step)
+#endif
+
 static UInt16 rgb(int red, int green, int blue) {
     UInt16 value = (UInt16)(((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3));
     if (display.big_endian) {
@@ -164,18 +170,25 @@ static void draw_frame(void) {
 
 static void open_full_screen(void) {
     UInt32 depth = 16;
+    PROBE("WinScreenMode");
     WinScreenMode(winScreenModeSet, 0, 0, &depth, 0);
+    PROBE("FtrGet pins");
     if (FtrGet(pinCreator, pinFtrAPIVersion, &pins_version)) {
         pins_version = 0;
     }
+    PROBE("FrmNewForm");
     form = FrmNewForm(FORM_ID, "", 0, 0, 160, 160, false, 0, 0, 0);
     if (form) {
         FrmSetActiveForm(form);
         if (pins_version) {
+            PROBE("WinSetConstraintsSize");
             WinSetConstraintsSize(FrmGetWindowHandle(form), 160, 240, pinMaxConstraintSize, 160, 160,
                                   pinMaxConstraintSize);
+            PROBE("FrmSetDIAPolicyAttr");
             FrmSetDIAPolicyAttr(form, frmDIAPolicyCustom);
+            PROBE("PINSetInputTriggerState");
             PINSetInputTriggerState(pinInputTriggerDisabled);
+            PROBE("PINSetInputAreaState");
             PINSetInputAreaState(pinInputAreaClosed);
             if (pins_version >= pinAPIVersion1_1) {
                 StatHide();
@@ -187,12 +200,15 @@ static void open_full_screen(void) {
 static void find_screen(void) {
     Coord extent_x = 160;
     Coord extent_y = 160;
+    PROBE("WinGetDisplayExtent");
     WinGetDisplayExtent(&extent_x, &extent_y);
     if (form) {
         RectangleType bounds = {{0, 0}, {extent_x, extent_y}};
         WinSetBounds(FrmGetWindowHandle(form), &bounds);
+        PROBE("FrmDrawForm");
         FrmDrawForm(form);
     }
+    PROBE("WinGetBitmap");
     BitmapType *bitmap = WinGetBitmap(WinGetDisplayWindow());
     Coord width = 0;
     Coord height = 0;
@@ -200,8 +216,10 @@ static void find_screen(void) {
     BmpGetDimensions(bitmap, &width, &height, &row_bytes);
     UInt32 density = kDensityLow;
     UInt32 format = pixelFormat565LE;
+    PROBE("WinScreenGetAttribute");
     WinScreenGetAttribute(winScreenDensity, &density);
     WinScreenGetAttribute(winScreenPixelFormat, &format);
+    PROBE("BmpGetBits");
     display.pixels = BmpGetBits(bitmap);
     display.scale = density >= kDensityDouble ? 2 : 1;
     display.width = extent_x * display.scale < width ? extent_x * display.scale : width;
@@ -344,7 +362,9 @@ UInt32 PilotMain(UInt16 command, MemPtr commandParameters, UInt16 launchFlags) {
     FtrGet(sysFtrCreator, sysFtrNumROMVersion, &rom_version);
     open_full_screen();
     find_screen();
+    PROBE("first frame");
     draw_frame();
+    PROBE("event loop");
     run();
     close_full_screen();
     return 0;

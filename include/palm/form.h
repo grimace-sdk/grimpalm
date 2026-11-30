@@ -19,6 +19,7 @@ WinHandle FrmGetWindowHandle(const FormType *formP);
 void FrmCloseAllForms(void);
 void FrmDrawForm(FormType *formP);
 UInt16 FrmAlert(UInt16 alertID);
+UInt16 FrmCustomAlert(UInt16 alertID, const Char *s1, const Char *s2, const Char *s3);
 Err FrmSetDIAPolicyAttr(FormType *formP, UInt16 diaPolicy);
 
 #ifdef __cplusplus

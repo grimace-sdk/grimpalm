@@ -4,9 +4,11 @@
 #define GRIMPALM_IMAGE_MAGIC 0x6C615047
 #define GRIMPALM_IMAGE_VERSION 1
 #define GRIMPALM_HEADER_OFFSET 4
-#define GRIMPALM_HEADER_SIZE 60
+#define GRIMPALM_HEADER_SIZE 64
 #define GRIMPALM_RELOCATION_IN_CODE 0x80000000u
 #define GRIMPALM_CODE_FEATURE 0x6770
+#define GRIMPALM_FLAG_STARTUP_ALERTS 0x00000001u
+#define GRIMPALM_STARTUP_ALERT 1002
 
 #define GRIMPALM_CONTEXT_EMULATION_STATE 0
 #define GRIMPALM_CONTEXT_CALL_68K 4
@@ -32,6 +34,7 @@ typedef struct grimpalm_image_header {
     uint32_t first_resource_id;
     uint32_t creator;
     uint32_t data_link_base;
+    uint32_t flags;
 } grimpalm_image_header;
 
 typedef struct grimpalm_relocation {
@@ -55,6 +58,7 @@ typedef struct grimpalm_context {
     void *launch_parameters;
     uint16_t launch_flags;
     uint16_t code_in_feature;
+    uint32_t image_flags;
     uint32_t creator;
     uint32_t trampoline_return;
     uint8_t trampoline[24];

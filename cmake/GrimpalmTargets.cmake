@@ -4,7 +4,7 @@ set(GRIMPALM_DATA_BASE 0x40000000)
 
 function(grimpalm_add_executable target)
     cmake_parse_arguments(PARSE_ARGV 1 APP
-        "EXCLUDE_FROM_ALL" "NAME;CREATOR;TYPE;VERSION;DATABASE_NAME;OUTPUT;ICON;SMALL_ICON;CHUNK_SIZE" "RESOURCES"
+        "EXCLUDE_FROM_ALL;STARTUP_ALERTS" "NAME;CREATOR;TYPE;VERSION;DATABASE_NAME;OUTPUT;ICON;SMALL_ICON;CHUNK_SIZE" "RESOURCES"
     )
     if(NOT APP_CREATOR)
         message(FATAL_ERROR "grimpalm_add_executable(${target}) needs a CREATOR code")
@@ -39,6 +39,9 @@ function(grimpalm_add_executable target)
     set(arm_options "")
     if(APP_CHUNK_SIZE)
         list(APPEND arm_options "--chunk-size=${APP_CHUNK_SIZE}")
+    endif()
+    if(APP_STARTUP_ALERTS)
+        list(APPEND arm_options "--startup-alerts")
     endif()
     set(prc_options "")
     set(dependencies "${GRIMPALM_TOOLCHAIN_ROOT}/runtime/m68k/launcher.bin")

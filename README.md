@@ -59,6 +59,7 @@ UInt32 PilotMain(UInt16 command, MemPtr commandParameters, UInt16 launchFlags) {
 | `CREATOR` | the four character creator code. Register real ones with the creator ID database; all lower case ones are Palm's |
 | `ICON`, `SMALL_ICON` | PNGs (8-bit, any colour type) for the launcher's icon and list icon. Each becomes a bitmap family: 1-bit and 16-bit at low density and 16-bit at double density, 32x22 and 64x44, 15x9 and 30x18. Without them the icon is a plain gradient |
 | `CHUNK_SIZE` | the largest `ARMC` resource, 64000 bytes by default. HotSync won't install resources over 64 KB |
+| `STARTUP_ALERTS` | show an alert at each step of starting up, to find where a launch fails |
 | `RESOURCES` | more resources, as type, ID and file triples |
 
 ### Settings
@@ -74,7 +75,7 @@ UInt32 PilotMain(UInt16 command, MemPtr commandParameters, UInt16 launchFlags) {
 
 `examples/fullscreen` closes the dynamic input area, hides the status bar where the Pen Input Manager can (version 1.1), and draws straight into the screen's 16-bit bitmap: a moving pattern, a cursor the 5-way navigator moves (select recentres it), a mark where the pen is, and the screen's size, format, ROM and PINS versions and the last key. The red box at the top right, or any application button, quits.
 
-`make examples` builds it twice: `fullscreen.prc`, whose code runs in place with no relocations, and `chunked.prc`, the same program split into 4 KB chunks with a table of string pointers, which goes through the feature memory and `DmWrite` paths a large program like Dots needs. Try `fullscreen.prc` first.
+`make examples` builds it three times: `fullscreen.prc`, whose code runs in place with no relocations; `chunked.prc`, the same program split into 4 KB chunks with a table of string pointers, which goes through the feature memory and `DmWrite` paths a large program like Dots needs; and `probe.prc`, which shows an alert at each step of starting up (`STARTUP_ALERTS` in `grimpalm_add_executable`, `--startup-alerts` in `tools/mkarm.py`) and before each system call the example makes as it opens. If a launch fails, the last "Step" alert names where. Try `fullscreen.prc` first.
 
 ## How it runs
 
@@ -87,13 +88,15 @@ Palm OS 5 runs 68k applications under PACE, and an application reaches ARM code 
 | `ARMC` 1 to n | the code image, in chunks |
 | `pref` 0, `tAIN` 1000, `tver` 1000, `tAIB` 1000 and 1001, `Talt` 1000 and 1001 | the usual application resources and the launcher's two alerts |
 
-The code image is the ELF's code and read-only data, linked at 0, then its initialised data, then a relocation table. It starts with a branch over a 60-byte header (`include/grimpalm/image.h`).
+The code image is the ELF's code and read-only data, linked at 0, then its initialised data, then a relocation table. It starts with a branch over a 64-byte header (`include/grimpalm/image.h`).
 
 - Code is compiled `-fropi -frwpi`: code and read-only data are addressed relative to the PC, so the code runs where Palm OS put the resource, and writable data relative to `r9`, so it can be anywhere. `runtime/loader.c` allocates the data and bss in the dynamic heap, copies the initialised data in, applies the relocations and points `r9` at it.
 - Palm OS keeps its own value in `r9`, so every call into the system goes through `__grimpalm_call_68k` in `runtime/arm/start.S`, which puts the system's back for the call.
-- Relocations are pointers in initialised data: to data, code or read-only data. They're applied to the copy in the heap at every launch. Pointers in read-only data (`const char *const names[]`) live with the code in the resource, so the loader writes those with `DmWrite`, and only when the value differs from what's there, so a second launch from the same place writes nothing.
-- A code image over one chunk can't run in place, as the chunks aren't contiguous. The loader copies them into feature memory (`FtrPtrNew`, the storage heap) with `DmWrite`, relocating each chunk on the way, runs it from there and frees it on exit. The loader and startup code are linked first and `tools/mkarm.py` refuses a chunk size that doesn't hold them, so they always run from `ARMC` 1.
-- Memory: `malloc` uses `MemPtrNew` up to 65000 bytes and `MemChunkNew` with the allow-large flag above that, owned by the application. `PilotMain` returning frees whatever is left.
+- Relocations are pointers in initialised data: to data, code or read-only data. They're applied to the copy in the heap at every launch.
+- Pointers in read-only data (`const char *const names[]`) live with the code, which can't be patched in the resource: `DmWrite` is documented for databases open for writing, and Palm OS opens the application read-only. So code with such pointers, or code over one chunk (the chunks aren't contiguous), is copied into feature memory (`FtrPtrNew`, the storage heap) with `DmWrite`, relocated on the way, run from there and freed on exit. Code with neither runs in place.
+- Palm OS documents feature memory chunks as at most 64 KB, so `tools/mkarm.py` warns when an image that needs copying is bigger. Whether Palm OS 5 allows more is untested. The loader and startup code are linked first and `tools/mkarm.py` refuses a chunk size that doesn't hold them, so they always run from `ARMC` 1.
+- Memory: `malloc` uses `MemPtrNew` up to 65000 bytes and `MemChunkNew` with the allow-large flag above that, owned by the application (its owner ID comes from the `SysAppInfoType` the launcher passes). `PilotMain` returning frees whatever is left.
+- PACE refuses traps the reference lists as for system use only, with the alert "Sys 0505 (0, n)", where `0505` is `sysErrNotAllowed` and `n` is the trap number less `0xA000`. The runtime calls none of them except `MemChunkNew` (large allocations only, which PalmOSGlue's `MemGluePtrNew` also relies on) and `MemChunkFree` (what `MemPtrFree` is).
 
 ## API
 
@@ -148,7 +151,7 @@ The headers are written from PalmSource's public documentation: the Palm OS Prog
 
 `make check` runs `tests/test_tools.py`, checks `launcher.bin` against its source, builds the examples for `DEVICE` (`t3` by default) and runs them against `tests/fakepalm.py`.
 
-`tests/fakepalm.py` runs a `.prc` under [Unicorn](https://www.unicorn-engine.org/) (`pip install unicorn`): the 68k launcher on a 68000 and the ARM code on an ARM926, sharing memory, with the traps they call answered by a fake Palm OS. It fails on any trap it doesn't know, a call into the system without the system's `r9`, a write to the storage heap other than through `DmWrite`, an unbalanced stack or a chunk left allocated, and can save the framebuffer as a PNG (`--screenshot`).
+`tests/fakepalm.py` runs a `.prc` under [Unicorn](https://www.unicorn-engine.org/) (`pip install unicorn`): the 68k launcher on a 68000 and the ARM code on an ARM926, sharing memory, with the traps they call answered by a fake Palm OS. It fails on any trap it doesn't know, a system-use-only trap (as PACE does, with the same "Sys 0505 (0, n)"), a call into the system without the system's `r9`, a write to the storage heap other than through `DmWrite`, a `DmWrite` into a resource, past the end of a chunk or not at a chunk's start, `FtrPtrNew` over 64 KB, `MemChunkNew` for another owner, an unbalanced stack or a chunk left allocated, and can save the framebuffer as a PNG (`--screenshot`).
 
 `tests/test_tools.py` checks:
 

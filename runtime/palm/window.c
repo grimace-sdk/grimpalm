@@ -265,6 +265,15 @@ UInt16 FrmAlert(UInt16 alertID) {
     return (UInt16)grimpalm_trap(sysTrapFrmAlert, &arguments);
 }
 
+UInt16 FrmCustomAlert(UInt16 alertID, const Char *s1, const Char *s2, const Char *s3) {
+    grimpalm_arguments arguments = {0};
+    grimpalm_push16(&arguments, alertID);
+    grimpalm_push_pointer(&arguments, s1 ? s1 : "");
+    grimpalm_push_pointer(&arguments, s2 ? s2 : "");
+    grimpalm_push_pointer(&arguments, s3 ? s3 : "");
+    return (UInt16)grimpalm_trap(sysTrapFrmCustomAlert, &arguments);
+}
+
 Err FrmSetDIAPolicyAttr(FormType *formP, UInt16 diaPolicy) {
     grimpalm_arguments arguments = {0};
     grimpalm_push_pointer(&arguments, formP);

@@ -5,16 +5,19 @@ import sys
 MAGIC = 0x6C615047
 VERSION = 1
 HEADER_OFFSET = 4
-HEADER_FORMAT = "<15I"
+HEADER_FORMAT = "<16I"
 HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
 RELOCATION_IN_CODE = 0x80000000
 DEFAULT_CHUNK_SIZE = 64000
 MAXIMUM_CHUNK_SIZE = 65000
+MAXIMUM_FEATURE_SIZE = 65536
 FIELDS = (
     "magic", "version", "image_size", "code_size", "data_offset", "data_size", "bss_size", "relocation_offset",
     "relocation_count", "chunk_count", "chunk_size", "resource_type", "first_resource_id", "creator",
-    "data_link_base",
+    "data_link_base", "flags",
 )
+FLAG_STARTUP_ALERTS = 0x00000001
+STARTUP_ALERT = 1002
 
 
 class Header:
@@ -61,7 +64,7 @@ def check(image):
     if header.chunk_count != max(1, -(-len(image) // header.chunk_size)):
         problems.append("%d chunks of %d bytes do not cover %d bytes" % (
             header.chunk_count, header.chunk_size, len(image)))
-    if header.data_size < 72:
+    if header.data_size < 76:
         problems.append("the data is too small to hold the runtime context")
     for location, value in relocations(image, header):
         if location & RELOCATION_IN_CODE:

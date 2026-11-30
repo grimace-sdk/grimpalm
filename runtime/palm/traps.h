@@ -37,6 +37,7 @@
 #define sysTrapFrmSetActiveForm 0xA174
 #define sysTrapFrmGetWindowHandle 0xA17C
 #define sysTrapFrmAlert 0xA192
+#define sysTrapFrmCustomAlert 0xA194
 #define sysTrapFrmCloseAllForms 0xA1A1
 #define sysTrapWinSetDrawWindow 0xA1FD
 #define sysTrapWinGetDrawWindow 0xA1FE

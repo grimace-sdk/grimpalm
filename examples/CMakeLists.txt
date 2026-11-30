@@ -6,3 +6,6 @@ grimpalm_add_executable(fullscreen fullscreen/main.c NAME "Fullscreen" CREATOR G
 
 grimpalm_add_executable(chunked fullscreen/main.c NAME "Chunked" CREATOR GPch VERSION 0.1 CHUNK_SIZE 4096)
 target_compile_definitions(chunked PRIVATE FULLSCREEN_POINTER_TABLE)
+
+grimpalm_add_executable(probe fullscreen/main.c NAME "Probe" CREATOR GPpr VERSION 0.1 STARTUP_ALERTS)
+target_compile_definitions(probe PRIVATE FULLSCREEN_PROBE)

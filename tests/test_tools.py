@@ -287,14 +287,23 @@ class FakePalmTests(unittest.TestCase):
                         "--name", "Program", "--creator", "Test"], check=True, capture_output=True)
         return prc.read(output), armres.Header.unpack(image)
 
-    def test_in_place(self):
+    def test_one_chunk_with_code_relocations(self):
         database, header = self.package(64000)
         self.assertEqual(header.chunk_count, 1)
         for command, expected in ((0, 117), (1, 123)):
             fake = fakepalm.FakePalm(database)
             self.assertEqual(fake.run(command), expected)
-            self.assertGreater(fake.storage_writes, 0)
+            self.assertEqual(fake.feature_allocations, 1)
             self.assertFalse(fake.features)
+
+    def test_system_use_only_traps_are_refused(self):
+        self.assertIn(0xA017, fakepalm.SYSTEM_USE_ONLY_TRAPS)
+        database, _ = self.package(64000)
+        fake = fakepalm.FakePalm(database)
+        fake.launch(0)
+        used = {trap for trap, _ in fake.calls}
+        self.assertFalse(used & (fakepalm.SYSTEM_USE_ONLY_TRAPS - fakepalm.ALLOWED_SYSTEM_USE_ONLY_TRAPS
+                                 - {0xA08F, 0xA090}))
 
     def test_gathered_from_chunks(self):
         database, header = self.package(4096)
@@ -343,7 +352,8 @@ class FakePalmTests(unittest.TestCase):
         self.assertEqual(fake.run(0), 117)
         writes = fake.storage_writes
         self.assertEqual(fake.run(0), 117)
-        self.assertEqual(fake.storage_writes - writes, into_data)
+        self.assertEqual(fake.storage_writes - writes, writes)
+        self.assertGreater(into_data, 0)
 
 
 if __name__ == "__main__":

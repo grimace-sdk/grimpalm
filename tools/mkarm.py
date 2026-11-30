@@ -124,7 +124,7 @@ def symbol_description(elf, symbol_index):
     return "symbol %d" % symbol_index
 
 
-def link_image(elf, creator, resource_type, first_resource_id, chunk_size):
+def link_image(elf, creator, resource_type, first_resource_id, chunk_size, flags=0):
     data_section = elf.section(".data")
     text_section = elf.section(".text")
     if not text_section or not data_section:
@@ -206,7 +206,7 @@ def link_image(elf, creator, resource_type, first_resource_id, chunk_size):
         data_offset=data_offset, data_size=len(data), bss_size=bss_size, relocation_offset=relocation_offset,
         relocation_count=len(relocations), chunk_count=chunk_count, chunk_size=chunk_size,
         resource_type=struct.unpack(">I", resource_type)[0], first_resource_id=first_resource_id,
-        creator=struct.unpack(">I", creator)[0], data_link_base=data_base,
+        creator=struct.unpack(">I", creator)[0], data_link_base=data_base, flags=flags,
     )
     if any(image[armres.HEADER_OFFSET:armres.HEADER_OFFSET + armres.HEADER_SIZE]):
         raise ValueError("the header space after _start is not empty")
@@ -222,6 +222,8 @@ def main():
     parser.add_argument("--resource-type", default="ARMC")
     parser.add_argument("--first-id", type=int, default=1)
     parser.add_argument("--chunk-size", type=int, default=armres.DEFAULT_CHUNK_SIZE)
+    parser.add_argument("--startup-alerts", action="store_true",
+                        help="show an alert at each step of starting up, to find where a launch fails")
     parser.add_argument("--quiet", action="store_true")
     arguments = parser.parse_args()
     creator = arguments.creator.encode("latin-1")
@@ -232,11 +234,17 @@ def main():
         sys.exit("chunk size must be a multiple of 4 from 1024 to %d" % armres.MAXIMUM_CHUNK_SIZE)
     try:
         image = link_image(Elf(open(arguments.elf, "rb").read()), creator, resource_type, arguments.first_id,
-                           arguments.chunk_size)
+                           arguments.chunk_size, armres.FLAG_STARTUP_ALERTS if arguments.startup_alerts else 0)
     except ValueError as error:
         sys.exit("%s: %s" % (arguments.elf, error))
     with open(arguments.output, "wb") as output:
         output.write(image)
+    header = armres.Header.unpack(image)
+    in_code = any(location & armres.RELOCATION_IN_CODE for location, _ in armres.relocations(image, header))
+    if (header.chunk_count > 1 or in_code) and header.image_size > armres.MAXIMUM_FEATURE_SIZE:
+        sys.stderr.write("%s: warning: the loader copies this %d byte image into feature memory, which Palm OS documents "
+                         "as limited to %d bytes per chunk\n" % (arguments.output, header.image_size,
+                                                                  armres.MAXIMUM_FEATURE_SIZE))
     if not arguments.quiet:
         print(armres.describe(image))
 
