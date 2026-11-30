@@ -1,0 +1,245 @@
+import glob
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+import armres
+import asm68k
+import bitmap
+import mkarm
+import mkprc
+import prc
+
+
+def find_llvm():
+    candidates = [os.environ.get("GRIMPALM_LLVM_ROOT"), os.path.join(ROOT, "llvm"),
+                  os.path.expanduser("~/Development/misc/grimace/llvm"), "/opt/homebrew/opt/llvm"]
+    for candidate in candidates:
+        if candidate and os.path.exists(os.path.join(candidate, "bin", "clang")):
+            return os.path.join(candidate, "bin")
+    return None
+
+
+def find_m68k_objdump():
+    for candidate in ("/opt/homebrew/opt/binutils/bin/objdump", shutil.which("m68k-elf-objdump"), shutil.which("objdump")):
+        if not candidate or not os.path.exists(candidate):
+            continue
+        result = subprocess.run([candidate, "--help"], capture_output=True, text=True)
+        if "m68k" in result.stdout:
+            return candidate
+    return None
+
+
+LLVM = find_llvm()
+M68K_OBJDUMP = find_m68k_objdump()
+TARGET_FLAGS = ["--target=armv4t-none-eabi", "-marm", "-mfloat-abi=soft"]
+C_FLAGS = TARGET_FLAGS + ["-fropi", "-frwpi", "-ffreestanding", "-nostdlibinc", "-ffunction-sections",
+                          "-fdata-sections", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-Os",
+                          "-fno-builtin", "-w", "-I", os.path.join(ROOT, "include")]
+RUNTIME_SOURCES = (
+    glob.glob(os.path.join(ROOT, "runtime", "*.c")) + glob.glob(os.path.join(ROOT, "runtime", "arm", "*.S"))
+    + glob.glob(os.path.join(ROOT, "runtime", "palm", "*.c")) + glob.glob(os.path.join(ROOT, "runtime", "libc", "*.c"))
+    + glob.glob(os.path.join(ROOT, "runtime", "compiler-rt", "*.c"))
+    + glob.glob(os.path.join(ROOT, "runtime", "compiler-rt", "arm", "*.c"))
+    + glob.glob(os.path.join(ROOT, "runtime", "compiler-rt", "arm", "*.S"))
+)
+
+
+def compile_sources(directory, sources, extra_flags=(), position_flags=("-fropi", "-frwpi")):
+    objects = []
+    for index, source in enumerate(sources):
+        output = os.path.join(directory, "%03d-%s.o" % (index, os.path.basename(source)))
+        if source.endswith(".S"):
+            flags = TARGET_FLAGS + ["-I", os.path.join(ROOT, "include")]
+        else:
+            flags = [flag for flag in C_FLAGS if flag not in ("-fropi", "-frwpi")] + list(position_flags) + list(extra_flags)
+        subprocess.run([os.path.join(LLVM, "clang")] + flags + ["-c", source, "-o", output], check=True)
+        objects.append(output)
+    return objects
+
+
+def link(directory, objects, name, code_base=0, data_base=0x40000000):
+    output = os.path.join(directory, name)
+    command = [os.path.join(LLVM, "ld.lld"), "-static", "--emit-relocs", "--gc-sections", "-T",
+               os.path.join(ROOT, "ld", "arm.ld"), "--defsym=GRIMPALM_DATA_BASE=0x%x" % data_base]
+    if code_base:
+        command.append("--defsym=GRIMPALM_CODE_BASE=0x%x" % code_base)
+    subprocess.run(command + objects + ["-o", output], check=True)
+    return output
+
+
+class PrcTests(unittest.TestCase):
+    def test_round_trip(self):
+        database = prc.Database("Round Trip", "appl", "Test", resources=[
+            prc.Resource("code", 0, b"\0" * 24), prc.Resource("tAIN", 1000, b"Name\0"),
+            prc.Resource("ARMC", 1, bytes(range(256)) * 3), prc.Resource("tver", 1000, b"1.0\0"),
+        ], created=prc.palm_time(0))
+        data = database.serialise()
+        parsed = prc.parse(data)
+        self.assertEqual(parsed.serialise(), data)
+        self.assertEqual(parsed.name, "Round Trip")
+        self.assertEqual(parsed.creator, b"Test")
+        self.assertEqual([(r.kind, r.identifier, r.data) for r in parsed.resources],
+                         [(r.kind, r.identifier, r.data) for r in database.resources])
+
+    def test_header_layout(self):
+        data = prc.Database("Layout", "appl", "Lay1", resources=[prc.Resource("tAIN", 1000, b"x\0")]).serialise()
+        self.assertEqual(prc.HEADER_SIZE, 78)
+        self.assertEqual(data[0x3C:0x40], b"appl")
+        self.assertEqual(data[0x40:0x44], b"Lay1")
+        self.assertEqual(struct.unpack_from(">H", data, 0x4C)[0], 1)
+        kind, identifier, offset = struct.unpack_from(">4sHI", data, 0x4E)
+        self.assertEqual((kind, identifier, offset), (b"tAIN", 1000, 0x4E + 10 + 2))
+
+    def test_records_round_trip(self):
+        database = prc.Database("Records", "DATA", "Test", records=[(0x40, 1, b"one"), (0, 2, b"two")],
+                                app_info=b"info")
+        data = database.serialise()
+        self.assertEqual(prc.parse(data).serialise(), data)
+
+
+class BitmapTests(unittest.TestCase):
+    def test_family(self):
+        pixels = [[(x * 8, y * 8, 128, 255 if (x + y) % 5 else 0) for x in range(32)] for y in range(22)]
+        family = bitmap.build_family(pixels, 32, 22)
+        entries = bitmap.parse_family(family)
+        self.assertEqual([(e.version, e.width, e.height, e.pixel_size, e.density) for e in entries], [
+            (1, 32, 22, 1, 72), (2, 32, 22, 16, 72), (3, 64, 44, 16, 144),
+        ])
+        self.assertTrue(entries[1].flags & bitmap.FLAG_DIRECT_COLOR)
+        self.assertTrue(entries[2].flags & bitmap.FLAG_HAS_TRANSPARENCY)
+        self.assertEqual(entries[2].offset - entries[1].offset - 16, len(bitmap.version_2_direct(
+            bitmap.scale(pixels, 32, 22), 0)))
+
+    def test_mono_row_bytes(self):
+        row_bytes, data = bitmap.mono_bits([[(0, 0, 0, 255)] * 15] * 9)
+        self.assertEqual(row_bytes, 2)
+        self.assertEqual(data[:2], b"\xff\xfe")
+
+
+class LauncherTests(unittest.TestCase):
+    source = os.path.join(ROOT, "runtime", "m68k", "launcher.s")
+    binary = os.path.join(ROOT, "runtime", "m68k", "launcher.bin")
+
+    def test_binary_matches_source(self):
+        code, _ = asm68k.assemble(open(self.source).read())
+        self.assertEqual(code, open(self.binary, "rb").read())
+
+    @unittest.skipUnless(M68K_OBJDUMP, "needs an objdump with m68k")
+    def test_disassembly_matches_source(self):
+        result = subprocess.run([M68K_OBJDUMP, "-D", "-b", "binary", "-m", "m68k:68000", self.binary],
+                                capture_output=True, text=True, check=True)
+        disassembled = {}
+        for line in result.stdout.splitlines():
+            match = re.match(r"^\s*([0-9a-f]+):\t[0-9a-f ]+\t(.+)$", line)
+            if match:
+                disassembled[int(match.group(1), 16)] = " ".join(match.group(2).split())
+        _, labels = asm68k.assemble(open(self.source).read())
+        position = 0
+        for statement in asm68k.statements(open(self.source).read()):
+            if statement.endswith(":"):
+                continue
+            expected = statement
+            mnemonic, _, operand = statement.partition(" ")
+            if mnemonic in asm68k.WORD_BRANCHES:
+                expected = "%s 0x%x" % (mnemonic, labels[operand])
+            self.assertEqual(disassembled.get(position), expected, "at 0x%x" % position)
+            position += asm68k.instruction_size(statement)
+
+    def test_traps(self):
+        code = open(self.binary, "rb").read()
+        traps = [struct.unpack_from(">H", code, index + 2)[0] for index in range(0, len(code) - 2, 2)
+                 if code[index:index + 2] == b"\x4e\x4f"]
+        self.assertEqual(traps, [0xA08F, 0xA27B, 0xA27B, 0xA05F, 0xA021, 0xA45A, 0xA022, 0xA061, 0xA192, 0xA192,
+                                 0xA090])
+
+
+@unittest.skipUnless(LLVM, "needs clang and ld.lld")
+class ArmImageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.mkdtemp(prefix="grimpalm-test-")
+        sources = RUNTIME_SOURCES + [os.path.join(ROOT, "tests", "relocations", "program.c")]
+        cls.objects = compile_sources(cls.directory, sources)
+        cls.elf = link(cls.directory, cls.objects, "program.elf")
+        cls.image = mkarm.link_image(mkarm.Elf(open(cls.elf, "rb").read()), b"Test", b"ARMC", 1, 64000)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.directory)
+
+    def test_image_checks(self):
+        header, problems = armres.check(self.image)
+        self.assertEqual(problems, [])
+        self.assertEqual(header.chunk_count, 1)
+        self.assertEqual(armres.code(header.creator), "Test")
+
+    def test_relocations_in_both_regions(self):
+        header = armres.Header.unpack(self.image)
+        locations = [location for location, _ in armres.relocations(self.image, header)]
+        in_code = [location for location in locations if location & armres.RELOCATION_IN_CODE]
+        self.assertGreaterEqual(len(in_code), 8)
+        self.assertGreaterEqual(len(locations) - len(in_code), 5)
+
+    def test_relocated_image_matches_a_link_at_other_bases(self):
+        code_base = 0x00123400
+        data_base = 0x00987650
+        moved = link(self.directory, self.objects, "moved.elf", code_base=code_base, data_base=data_base)
+        elf = mkarm.Elf(open(moved, "rb").read())
+        expected_code = elf.contents(elf.section(".text"))
+        expected_data = elf.contents(elf.section(".data")) + bytes(elf.section(".bss").size)
+        code, data = armres.load(self.image, code_base, data_base)
+        header_end = armres.HEADER_OFFSET + armres.HEADER_SIZE
+        self.assertEqual(code[:armres.HEADER_OFFSET], expected_code[:armres.HEADER_OFFSET])
+        self.assertEqual(code[header_end:], expected_code[header_end:])
+        self.assertEqual(data, expected_data)
+
+    def test_chunks(self):
+        image = mkarm.link_image(mkarm.Elf(open(self.elf, "rb").read()), b"Test", b"ARMC", 1, 1024)
+        header, problems = armres.check(image)
+        self.assertEqual(problems, [])
+        self.assertGreater(header.chunk_count, 1)
+        self.assertEqual(b"".join(armres.chunks(image)), image)
+        self.assertTrue(all(len(chunk) == 1024 for chunk in armres.chunks(image)[:-1]))
+
+    def test_loader_stays_in_the_first_chunk(self):
+        elf = mkarm.Elf(open(self.elf, "rb").read())
+        loader_end = max(symbol.value + symbol.size for symbol in elf.symbols
+                         if symbol.name in ("__grimpalm_load", "__grimpalm_unload", "__grimpalm_call_68k"))
+        self.assertLess(loader_end, mkarm.armres.DEFAULT_CHUNK_SIZE)
+
+    def test_position_dependent_code_is_rejected(self):
+        directory = tempfile.mkdtemp(prefix="grimpalm-pic-", dir=self.directory)
+        objects = compile_sources(directory, [os.path.join(ROOT, "tests", "relocations", "program.c")],
+                                  position_flags=["-fPIC"])
+        elf = link(directory, self.objects[:-1] + objects, "pic.elf")
+        with self.assertRaisesRegex(ValueError, "not position independent"):
+            mkarm.link_image(mkarm.Elf(open(elf, "rb").read()), b"Test", b"ARMC", 1, 64000)
+
+    def test_prc(self):
+        output = os.path.join(self.directory, "program.prc")
+        image = os.path.join(self.directory, "program.arm")
+        open(image, "wb").write(self.image)
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkprc.py"), output, "--arm", image,
+                        "--name", "Program", "--creator", "Test", "--timestamp", str(prc.palm_time(0))],
+                       check=True, capture_output=True)
+        data = open(output, "rb").read()
+        database = prc.parse(data)
+        self.assertEqual(database.serialise(), data)
+        self.assertEqual(database.resource("ARMC", 1).data, self.image)
+        self.assertEqual(database.resource("code", 0).data, mkprc.CODE_ZERO)
+        self.assertEqual(database.resource("code", 1).data, open(LauncherTests.binary, "rb").read())
+        self.assertEqual(database.resource("tAIN", 1000).data, b"Program\0")
+        self.assertEqual(database.kind, b"appl")
+
+
+if __name__ == "__main__":
+    unittest.main()

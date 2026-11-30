@@ -61,13 +61,17 @@ static void fill_rectangle(int left, int top, int width, int height, UInt16 colo
 }
 
 static void draw_background(void) {
+    UInt8 reds[480];
+    for (int x = 0; x < display.width && x < 480; x++) {
+        reds[x] = (UInt8)(x * 255 / display.width);
+    }
     for (int y = 0; y < display.height; y++) {
         UInt16 *row = display.pixels + y * display.stride;
-        for (int x = 0; x < display.width; x++) {
-            int red = x * 255 / display.width;
-            int green = y * 255 / display.height;
-            int blue = ((x / 20 + y / 20 + (int)frames / 4) & 1) ? 160 : 64;
-            row[x] = rgb(red, green, blue);
+        int green = y * 255 / display.height;
+        int band = y / 20 + (int)(frames / 4);
+        for (int x = 0; x < display.width && x < 480; x++) {
+            int blue = ((x / 20 + band) & 1) ? 160 : 64;
+            row[x] = rgb(reds[x], green, blue);
         }
     }
 }
@@ -278,28 +282,30 @@ static void handle_pen(const EventType *event) {
 
 static void run(void) {
     EventType event;
+    UInt32 last_frame = TimGetTicks();
     for (;;) {
         EvtGetEvent(&event, FRAME_TICKS);
         if (event.eType == appStopEvent) {
             return;
         }
-        if (event.eType == keyDownEvent && handle_key(&event)) {
-            continue;
+        int handled = 0;
+        if (event.eType == keyDownEvent) {
+            handled = handle_key(&event);
+        } else if ((event.eType == penDownEvent || event.eType == penMoveEvent) &&
+                   event.screenY * display.scale < display.height) {
+            handle_pen(&event);
+            handled = 1;
         }
-        if (event.eType == penDownEvent || event.eType == penMoveEvent) {
-            if (event.screenY * display.scale < display.height) {
-                handle_pen(&event);
-                continue;
+        if (!handled && !SysHandleEvent(&event)) {
+            if (event.eType == winDisplayChangedEvent || event.eType == winEnterEvent) {
+                find_screen();
             }
         }
-        if (SysHandleEvent(&event)) {
-            continue;
-        }
-        if (event.eType == winDisplayChangedEvent || event.eType == winEnterEvent) {
-            find_screen();
-        }
-        if (event.eType == nilEvent) {
+        UInt32 now = TimGetTicks();
+        if (now - last_frame >= FRAME_TICKS) {
+            last_frame = now;
             frames++;
+            EvtResetAutoOffTimer();
             draw_frame();
         }
     }

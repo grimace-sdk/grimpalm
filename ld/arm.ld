@@ -6,7 +6,7 @@ PHDRS
 }
 SECTIONS
 {
-    . = 0;
+    . = DEFINED(GRIMPALM_CODE_BASE) ? GRIMPALM_CODE_BASE : 0;
     .text : {
         KEEP(*(.text.grimpalm_start))
         KEEP(*(SORT_BY_NAME(.text.grimpalm_start.*)))

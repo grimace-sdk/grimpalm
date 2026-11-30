@@ -220,7 +220,7 @@ def describe_resource(resource):
         return "above A5 %d, below A5 %d, jump table %d at %d" % (above, below, table_size, table_offset)
     if kind in (b"Tbmp", b"tAIB") and len(data) >= 16:
         return "; ".join(describe_bitmap_family(data))
-    if kind == b"ARMC" and len(data) >= 4 and data[:4] == b"GPAL":
+    if kind == b"ARMC" and resource.identifier == 1 and data[4:8] == b"GPal":
         return describe_arm_header(data)
     return data[:16].hex(" ") + (" ..." if len(data) > 16 else "")
 

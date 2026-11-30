@@ -156,11 +156,6 @@ def link_image(elf, creator, resource_type, first_resource_id, chunk_size):
             if len(data) < end:
                 data.extend(bytes(end - len(data)))
             data[section.address - data_base:end] = elf.contents(section)
-    for section in elf.sections:
-        if section.allocated and section.kind == SHT_NOBITS and section.size and section.address >= data_base:
-            if section.address - data_base < len(data):
-                raise ValueError("%s overlaps .data" % section.name)
-            bss_size = max(bss_size, section.address + section.size - data_base - len(data))
 
     relocations = []
     for target, offset, kind, symbol_index in elf.relocations():
@@ -186,6 +181,11 @@ def link_image(elf, creator, resource_type, first_resource_id, chunk_size):
             value = struct.unpack_from("<I", data, offset - data_base)[0]
             relocations.append((offset - data_base, value))
     relocations.sort()
+    for section in elf.sections:
+        if section.allocated and section.kind == SHT_NOBITS and section.size and section.address >= data_base:
+            if section.address - data_base < len(data):
+                raise ValueError("%s overlaps .data" % section.name)
+            bss_size = max(bss_size, section.address + section.size - data_base - len(data))
 
     image = bytearray(code)
     image.extend(bytes(-len(image) % 4))
