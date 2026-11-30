@@ -9,7 +9,7 @@ A CMake toolchain for Palm OS programs. It builds ARM-native Palm OS 5 applicati
 | Palm OS 5 on ARM: Tungsten T, T2, T3, T5, C, TX, Zire 72, Treo 600 and 650, LifeDrive | `arm` | `armv4t` (default), `armv5te` | `t3`, `tt`, `tt2`, `t5`, `tc`, `tx`, `zire72`, `treo600`, `treo650`, `lifedrive` |
 | Palm OS 4 and earlier on 68k: m500, m505 and others | `m68k` | | not built yet, see [68k](#68k) |
 
-- `armv4t` code runs on every Palm OS 5 device. `armv5te` is for XScale and later (T3, TC, T5, TX, Zire 72, Treo 650, LifeDrive), and choosing one of those devices picks it.
+- `armv4t` code runs on every Palm OS 5 device, and is the default for all of them. `armv5te` (XScale and later: T3, TC, T5, TX, Zire 72, Treo 650, LifeDrive) lets clang use `ldrd` and `strd`, which need 8-byte alignment. The data and the stack are 8-byte aligned, but read-only data runs where Palm OS put the resource, which is only known to be 4-byte aligned, so an 8-byte aligned constant (a `double` or `int64_t` table) may fault there.
 - `GRIMPALM_DEVICE` defines `GRIMPALM_DEVICE_<NAME>` (`GRIMPALM_DEVICE_T3`) for code that wants it. Nothing else depends on it yet.
 
 ## LLVM

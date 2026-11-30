@@ -14,6 +14,8 @@ __grimpalm_header:
 
 __grimpalm_entry:
     push {r4-r11, lr}
+    mov r11, sp
+    bic sp, sp, #7
     mov r4, r0
     mov r5, r1
     mov r6, r2
@@ -29,11 +31,11 @@ __grimpalm_entry:
     mov r8, r0
     mov r9, r0
     ldr r10, [r9, #GRIMPALM_CONTEXT_CODE_BASE]
-    adr r11, .Lmain_offset
-    ldr r12, [r11]
-    add r12, r12, r11
-    adr r11, _start
-    sub r12, r12, r11
+    adr r6, .Lmain_offset
+    ldr r12, [r6]
+    add r12, r12, r6
+    adr r6, _start
+    sub r12, r12, r6
     add r12, r12, r10
     mov lr, pc
     bx r12
@@ -43,6 +45,7 @@ __grimpalm_entry:
     bl __grimpalm_unload
     mov r0, r4
 .Lreturn:
+    mov sp, r11
     pop {r4-r11, lr}
     bx lr
 

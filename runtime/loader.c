@@ -21,6 +21,7 @@
 #define SMALL_ALLOCATION_LIMIT 65000
 #define CHUNK_FLAG_NON_MOVABLE 0x0200
 #define CHUNK_FLAG_ALLOW_LARGE 0x1000
+#define DATA_ALIGNMENT 8
 
 typedef struct system_access {
     const void *emulation_state;
@@ -287,15 +288,16 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
     }
     uint16_t owner = find_owner(&system);
     uint32_t block_size = header->data_size + header->bss_size;
-    uint8_t *block = allocate(&system, block_size, owner);
-    if (!block) {
+    uint8_t *allocation = allocate(&system, block_size + DATA_ALIGNMENT, owner);
+    if (!allocation) {
         return 0;
     }
+    uint8_t *block = (uint8_t *)(((uint32_t)allocation + DATA_ALIGNMENT - 1) & ~(uint32_t)(DATA_ALIGNMENT - 1));
     uint16_t code_in_feature = 0;
     if (header->chunk_count > 1) {
         uint8_t *gathered = gather_chunks(&system, header, block, owner);
         if (!gathered) {
-            free_chunk(&system, block);
+            free_chunk(&system, allocation);
             return 0;
         }
         code_base = gathered;
@@ -305,7 +307,7 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
     move_memory(&system, block, code_base + header->data_offset, header->data_size);
     clear_memory(&system, block + header->data_size, header->bss_size);
     if (!relocate(&system, header, code_base, block)) {
-        free_chunk(&system, block);
+        free_chunk(&system, allocation);
         if (code_in_feature) {
             free_code_feature(&system, header->creator);
         }
@@ -318,6 +320,7 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
     context->code_base = code_base;
     context->data_block = block;
     context->data_block_size = block_size;
+    context->allocation = allocation;
     context->memory_owner = owner;
     context->code_in_feature = code_in_feature;
     context->creator = header->creator;
@@ -336,7 +339,7 @@ LOADER void __grimpalm_unload(uint8_t *block) {
     system.call_68k = context->call_68k;
     uint16_t code_in_feature = context->code_in_feature;
     uint32_t creator = context->creator;
-    free_chunk(&system, block);
+    free_chunk(&system, context->allocation);
     if (code_in_feature) {
         free_code_feature(&system, creator);
     }

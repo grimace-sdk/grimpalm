@@ -61,7 +61,7 @@ def check(image):
     if header.chunk_count != max(1, -(-len(image) // header.chunk_size)):
         problems.append("%d chunks of %d bytes do not cover %d bytes" % (
             header.chunk_count, header.chunk_size, len(image)))
-    if header.data_size < 68:
+    if header.data_size < 72:
         problems.append("the data is too small to hold the runtime context")
     for location, value in relocations(image, header):
         if location & RELOCATION_IN_CODE:

@@ -419,7 +419,7 @@ class FakePalm:
         self.unicorn.reg_write(UC_ARM_REG_R1, launch)
         self.unicorn.reg_write(UC_ARM_REG_R2, CALL_68K)
         self.unicorn.reg_write(UC_ARM_REG_R9, SYSTEM_STATIC_BASE)
-        self.unicorn.reg_write(UC_ARM_REG_SP, STACK_TOP - 64)
+        self.unicorn.reg_write(UC_ARM_REG_SP, STACK_TOP - 68)
         self.unicorn.reg_write(UC_ARM_REG_LR, FINISHED)
         live_before = dict(self.chunks)
         try:
@@ -431,7 +431,7 @@ class FakePalm:
             raise FakePalmError("ARM code did not return")
         if self.unicorn.reg_read(UC_ARM_REG_R9) != SYSTEM_STATIC_BASE:
             raise FakePalmError("r9 was not restored")
-        if self.unicorn.reg_read(UC_ARM_REG_SP) != STACK_TOP - 64:
+        if self.unicorn.reg_read(UC_ARM_REG_SP) != STACK_TOP - 68:
             raise FakePalmError("the stack was not balanced")
         leaked = set(self.chunks) - set(live_before)
         if leaked:

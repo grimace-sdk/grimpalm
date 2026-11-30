@@ -18,7 +18,7 @@ SECTIONS
         . = ALIGN(4);
         __grimpalm_code_end = .;
     } :code
-    . = GRIMPALM_DATA_BASE;
+    . = ALIGN(GRIMPALM_DATA_BASE, 8);
     .data : {
         KEEP(*(.data.grimpalm_context))
         *(.data .data.* .data.rel.ro .data.rel.ro.*)

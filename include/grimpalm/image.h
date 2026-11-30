@@ -49,6 +49,7 @@ typedef struct grimpalm_context {
     uint8_t *code_base;
     void *data_block;
     uint32_t data_block_size;
+    void *allocation;
     uint16_t memory_owner;
     uint16_t launch_command;
     void *launch_parameters;
