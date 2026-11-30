@@ -150,7 +150,7 @@ static void open_full_screen(void) {
     if (FtrGet(pinCreator, pinFtrAPIVersion, &pins_version)) {
         pins_version = 0;
     }
-    form = FrmNewForm(FORM_ID, 0, 0, 0, 160, 160, false, 0, 0, 0);
+    form = FrmNewForm(FORM_ID, "", 0, 0, 160, 160, false, 0, 0, 0);
     if (form) {
         FrmSetActiveForm(form);
         if (pins_version) {
@@ -205,6 +205,7 @@ static void close_full_screen(void) {
         PINSetInputAreaState(pinInputAreaUser);
     }
     FrmCloseAllForms();
+    WinScreenMode(winScreenModeSetToDefaults, 0, 0, 0, 0);
 }
 
 static void move_cursor(int dx, int dy) {

@@ -1,4 +1,5 @@
 import argparse
+import ctypes
 import os
 import struct
 import sys
@@ -10,8 +11,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import armres
 import prc
 
-from unicorn import (UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_ARM, UC_PROT_ALL, UC_PROT_EXEC, UC_PROT_READ, Uc,
-                     UcError)
+from unicorn import (UC_ARCH_ARM, UC_ARCH_M68K, UC_HOOK_CODE, UC_HOOK_INTR, UC_MODE_ARM, UC_MODE_BIG_ENDIAN,
+                     UC_PROT_ALL, UC_PROT_EXEC, UC_PROT_READ, Uc, UcError)
+from unicorn.m68k_const import (UC_CPU_M68K_M68000, UC_M68K_REG_A0, UC_M68K_REG_A7, UC_M68K_REG_D0,
+                                UC_M68K_REG_PC, UC_M68K_REG_SR)
 from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
                                UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R9, UC_ARM_REG_SP, UC_CPU_ARM_926)
 
@@ -28,6 +31,10 @@ STORAGE_HEAP_SIZE = 0x00400000
 FRAMEBUFFER = 0x50000000
 STACK_TOP = 0x7F100000
 STACK_SIZE = 0x00100000
+M68K_STACK_TOP = 0x60010000
+M68K_STACK_SIZE = 0x00010000
+M68K_FINISHED = 0x60020000
+APP_INFO = 0x00200400
 SYSTEM_STATIC_BASE = 0xC0FFEE00
 SCREEN_WIDTH = 320
 SCREEN_HEIGHT = 480
@@ -70,23 +77,34 @@ class Arguments:
 
 
 class FakePalm:
-    def __init__(self, database, events=(), trace=False):
+    def __init__(self, database, events=(), trace=False, rom_version=ROM_VERSION, processor=0x00160000,
+                 heap_limit=DYNAMIC_HEAP_SIZE):
+        self.rom_version = rom_version
+        self.processor = processor
+        self.heap_limit = heap_limit
         self.database = database
         self.trace = trace
+        self.buffers = []
         self.unicorn = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.unicorn.ctl_set_cpu_model(UC_CPU_ARM_926)
-        self.unicorn.mem_map(HOOK_PAGE, 0x1000, UC_PROT_ALL)
+        self.m68k = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
+        self.m68k.ctl_set_cpu_model(UC_CPU_M68K_M68000)
+        self.shared(HOOK_PAGE, 0x1000, UC_PROT_ALL)
         self.unicorn.mem_write(CALL_68K, struct.pack("<I", 0xE12FFF1E))
         self.unicorn.mem_write(FINISHED, struct.pack("<I", 0xEAFFFFFE))
-        self.unicorn.mem_map(FORM, 0x1000, UC_PROT_ALL)
-        self.unicorn.mem_map(DYNAMIC_HEAP, DYNAMIC_HEAP_SIZE, UC_PROT_ALL)
-        self.unicorn.mem_map(STORAGE_HEAP, STORAGE_HEAP_SIZE, UC_PROT_READ | UC_PROT_EXEC)
-        self.unicorn.mem_map(FRAMEBUFFER, SCREEN_WIDTH * SCREEN_HEIGHT * 2, UC_PROT_ALL)
+        self.shared(FORM, 0x1000, UC_PROT_ALL)
+        self.shared(DYNAMIC_HEAP, DYNAMIC_HEAP_SIZE, UC_PROT_ALL)
+        self.shared(STORAGE_HEAP, STORAGE_HEAP_SIZE, UC_PROT_READ | UC_PROT_EXEC)
+        self.shared(FRAMEBUFFER, SCREEN_WIDTH * SCREEN_HEIGHT * 2, UC_PROT_ALL)
         self.unicorn.mem_map(STACK_TOP - STACK_SIZE, STACK_SIZE, UC_PROT_ALL)
+        self.shared(M68K_STACK_TOP - M68K_STACK_SIZE, M68K_STACK_SIZE, UC_PROT_ALL)
+        self.m68k.mem_map(M68K_FINISHED, 0x1000, UC_PROT_ALL)
+        self.m68k.mem_write(M68K_FINISHED, bytes.fromhex("4e71"))
+        self.alerts = []
         self.resources = {}
         self.handles = {}
         slot = RESOURCES
-        self.unicorn.mem_map(RESOURCES, RESOURCE_SLOT * max(1, len(database.resources)), UC_PROT_READ | UC_PROT_EXEC)
+        self.shared(RESOURCES, RESOURCE_SLOT * max(1, len(database.resources)), UC_PROT_READ | UC_PROT_EXEC)
         for resource in database.resources:
             self.unicorn.mem_write(slot, resource.data)
             self.resources[(resource.kind, resource.identifier)] = slot
@@ -105,6 +123,12 @@ class FakePalm:
         self.unicorn.hook_add(UC_HOOK_CODE, self.on_call_68k, begin=CALL_68K, end=CALL_68K)
         self.unicorn.hook_add(UC_HOOK_CODE, self.on_finished, begin=FINISHED, end=FINISHED)
 
+    def shared(self, address, size, protection):
+        buffer = ctypes.create_string_buffer(size)
+        self.buffers.append(buffer)
+        self.unicorn.mem_map_ptr(address, size, protection, ctypes.addressof(buffer))
+        self.m68k.mem_map_ptr(address, size, UC_PROT_ALL, ctypes.addressof(buffer))
+
     def read(self, address, size):
         return bytes(self.unicorn.mem_read(address, size))
 
@@ -118,7 +142,8 @@ class FakePalm:
         else:
             address = self.heap_next + 4
             self.heap_next += size + 8
-            if self.heap_next > DYNAMIC_HEAP + DYNAMIC_HEAP_SIZE:
+            if self.heap_next > DYNAMIC_HEAP + self.heap_limit:
+                self.heap_next -= size + 8
                 return 0
         self.chunks[address] = (size, storage)
         return address
@@ -232,7 +257,7 @@ class FakePalm:
             return 0
         if trap == 0xA27B:
             creator, number, pointer = arguments.long(), arguments.word(), arguments.long()
-            values = {(0x70737973, 1): ROM_VERSION, (0x70737973, 2): 0x00160000, (0x70696E73, 1): PINS_VERSION}
+            values = {(0x70737973, 1): self.rom_version, (0x70737973, 2): self.processor, (0x70696E73, 1): PINS_VERSION}
             if (creator, number) not in values:
                 return 0x0C02
             self.unicorn.mem_write(pointer, struct.pack(">I", values[(creator, number)]))
@@ -328,12 +353,68 @@ class FakePalm:
             if selector in (16, 17):
                 return 0
             raise FakePalmError("PinsDispatch selector %s" % selector)
+        if trap == 0xA192:
+            self.alerts.append(arguments.word())
+            return 0
         raise FakePalmError("trap 0x%04x is not faked" % trap)
+
+    def on_m68k_trap(self, m68k, number, user_data):
+        if number != 47:
+            raise FakePalmError("68k exception %d" % number)
+        pc = m68k.reg_read(UC_M68K_REG_PC)
+        stack = m68k.reg_read(UC_M68K_REG_A7)
+        trap = struct.unpack(">H", bytes(m68k.mem_read(pc + 2, 2)))[0]
+        arguments = Arguments(bytes(m68k.mem_read(stack, min(64, M68K_STACK_TOP - stack))))
+        if trap == 0xA08F:
+            pointers = [arguments.long() for _ in range(3)]
+            m68k.mem_write(pointers[0], struct.pack(">I", APP_INFO))
+            m68k.mem_write(pointers[1], bytes(4))
+            m68k.mem_write(pointers[2], bytes(4))
+            result = 0
+        elif trap == 0xA090:
+            info = [arguments.long() for _ in range(3)]
+            if info[0] != APP_INFO:
+                raise FakePalmError("SysAppExit with the wrong application information")
+            self.exited = True
+            result = 0
+        elif trap == 0xA45A:
+            function, user_data_pointer = arguments.long(), arguments.long()
+            if user_data_pointer != APP_INFO:
+                raise FakePalmError("PceNativeCall passed 0x%x, not the application information" % user_data_pointer)
+            result = self.run_native(function, user_data_pointer)
+        else:
+            result = self.dispatch(trap, None, arguments)
+        self.calls.append((trap, None))
+        m68k.reg_write(UC_M68K_REG_D0, (result or 0) & 0xFFFFFFFF)
+        m68k.reg_write(UC_M68K_REG_A0, (result or 0) & 0xFFFFFFFF)
+        m68k.reg_write(UC_M68K_REG_PC, pc + 4)
+
+    def launch(self, command=0, launch_flags=0x0E):
+        self.unicorn.mem_write(APP_INFO, struct.pack(">hIH", command, 0, launch_flags))
+        self.exited = False
+        self.m68k.hook_add(UC_HOOK_INTR, self.on_m68k_trap)
+        self.m68k.reg_write(UC_M68K_REG_SR, 0x0000)
+        self.m68k.reg_write(UC_M68K_REG_A7, M68K_STACK_TOP - 16)
+        self.m68k.mem_write(M68K_STACK_TOP - 16, struct.pack(">I", M68K_FINISHED))
+        entry = self.resources[(b"code", 1)]
+        try:
+            self.m68k.emu_start(entry, M68K_FINISHED, count=100000)
+        except UcError as error:
+            raise FakePalmError("68k code stopped at 0x%x: %s" % (self.m68k.reg_read(UC_M68K_REG_PC), error))
+        if self.m68k.reg_read(UC_M68K_REG_PC) != M68K_FINISHED:
+            raise FakePalmError("the 68k code did not return")
+        if self.m68k.reg_read(UC_M68K_REG_A7) != M68K_STACK_TOP - 12:
+            raise FakePalmError("the 68k stack was not balanced")
+        if not self.exited:
+            raise FakePalmError("the 68k code did not call SysAppExit")
+        return self.m68k.reg_read(UC_M68K_REG_D0)
 
     def run(self, command=0, launch_flags=0x0E):
         launch = self.allocate(32)
         self.unicorn.mem_write(launch, struct.pack(">hIH", command, 0, launch_flags))
-        entry = self.resources[(b"ARMC", 1)]
+        return self.run_native(self.resources[(b"ARMC", 1)], launch)
+
+    def run_native(self, entry, launch):
         self.unicorn.reg_write(UC_ARM_REG_R0, EMULATION_STATE)
         self.unicorn.reg_write(UC_ARM_REG_R1, launch)
         self.unicorn.reg_write(UC_ARM_REG_R2, CALL_68K)
@@ -387,6 +468,7 @@ def main():
     parser.add_argument("--command", type=int, default=0)
     parser.add_argument("--screenshot")
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--native", action="store_true", help="call the ARM code directly, not through the 68k launcher")
     arguments = parser.parse_args()
     events = [event(NIL_EVENT)] * 3 + [
         event(KEY_DOWN_EVENT, character=0x000C, key_code=0x0202, modifiers=0x0008),
@@ -399,7 +481,7 @@ def main():
     else:
         events.append(event(PEN_DOWN_EVENT, x=155, y=5, pen_down=1))
     fake = FakePalm(prc.read(arguments.prc), events, trace=arguments.trace)
-    result = fake.run(arguments.command)
+    result = fake.run(arguments.command) if arguments.native else fake.launch(arguments.command)
     print("returned %d after %d calls, %d storage writes" % (result, len(fake.calls), fake.storage_writes))
     for line in fake.text[-4:]:
         print("  " + line)

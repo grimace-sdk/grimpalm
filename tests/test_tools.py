@@ -20,6 +20,21 @@ import mkprc
 import prc
 
 
+def read_bytes(path):
+    with open(path, "rb") as source:
+        return source.read()
+
+
+def read_text(path):
+    with open(path) as source:
+        return source.read()
+
+
+def write_bytes(path, data):
+    with open(path, "wb") as output:
+        output.write(data)
+
+
 def find_llvm():
     candidates = [os.environ.get("GRIMPALM_LLVM_ROOT"), os.path.join(ROOT, "llvm"),
                   os.path.expanduser("~/Development/misc/grimace/llvm"), "/opt/homebrew/opt/llvm"]
@@ -136,8 +151,8 @@ class LauncherTests(unittest.TestCase):
     binary = os.path.join(ROOT, "runtime", "m68k", "launcher.bin")
 
     def test_binary_matches_source(self):
-        code, _ = asm68k.assemble(open(self.source).read())
-        self.assertEqual(code, open(self.binary, "rb").read())
+        code, _ = asm68k.assemble(read_text(self.source))
+        self.assertEqual(code, read_bytes(self.binary))
 
     @unittest.skipUnless(M68K_OBJDUMP, "needs an objdump with m68k")
     def test_disassembly_matches_source(self):
@@ -148,9 +163,9 @@ class LauncherTests(unittest.TestCase):
             match = re.match(r"^\s*([0-9a-f]+):\t[0-9a-f ]+\t(.+)$", line)
             if match:
                 disassembled[int(match.group(1), 16)] = " ".join(match.group(2).split())
-        _, labels = asm68k.assemble(open(self.source).read())
+        _, labels = asm68k.assemble(read_text(self.source))
         position = 0
-        for statement in asm68k.statements(open(self.source).read()):
+        for statement in asm68k.statements(read_text(self.source)):
             if statement.endswith(":"):
                 continue
             expected = statement
@@ -161,7 +176,7 @@ class LauncherTests(unittest.TestCase):
             position += asm68k.instruction_size(statement)
 
     def test_traps(self):
-        code = open(self.binary, "rb").read()
+        code = read_bytes(self.binary)
         traps = [struct.unpack_from(">H", code, index + 2)[0] for index in range(0, len(code) - 2, 2)
                  if code[index:index + 2] == b"\x4e\x4f"]
         self.assertEqual(traps, [0xA08F, 0xA27B, 0xA27B, 0xA05F, 0xA021, 0xA45A, 0xA022, 0xA061, 0xA192, 0xA192,
@@ -176,7 +191,7 @@ class ArmImageTests(unittest.TestCase):
         sources = RUNTIME_SOURCES + [os.path.join(ROOT, "tests", "relocations", "program.c")]
         cls.objects = compile_sources(cls.directory, sources)
         cls.elf = link(cls.directory, cls.objects, "program.elf")
-        cls.image = mkarm.link_image(mkarm.Elf(open(cls.elf, "rb").read()), b"Test", b"ARMC", 1, 64000)
+        cls.image = mkarm.link_image(mkarm.Elf(read_bytes(cls.elf)), b"Test", b"ARMC", 1, 64000)
 
     @classmethod
     def tearDownClass(cls):
@@ -199,7 +214,7 @@ class ArmImageTests(unittest.TestCase):
         code_base = 0x00123400
         data_base = 0x00987650
         moved = link(self.directory, self.objects, "moved.elf", code_base=code_base, data_base=data_base)
-        elf = mkarm.Elf(open(moved, "rb").read())
+        elf = mkarm.Elf(read_bytes(moved))
         expected_code = elf.contents(elf.section(".text"))
         expected_data = elf.contents(elf.section(".data")) + bytes(elf.section(".bss").size)
         code, data = armres.load(self.image, code_base, data_base)
@@ -209,17 +224,17 @@ class ArmImageTests(unittest.TestCase):
         self.assertEqual(data, expected_data)
 
     def test_chunks(self):
-        image = mkarm.link_image(mkarm.Elf(open(self.elf, "rb").read()), b"Test", b"ARMC", 1, 4096)
+        image = mkarm.link_image(mkarm.Elf(read_bytes(self.elf)), b"Test", b"ARMC", 1, 4096)
         header, problems = armres.check(image)
         self.assertEqual(problems, [])
         self.assertGreater(header.chunk_count, 2)
         self.assertEqual(b"".join(armres.chunks(image)), image)
         self.assertTrue(all(len(chunk) == 4096 for chunk in armres.chunks(image)[:-1]))
         with self.assertRaisesRegex(ValueError, "past the first"):
-            mkarm.link_image(mkarm.Elf(open(self.elf, "rb").read()), b"Test", b"ARMC", 1, 1024)
+            mkarm.link_image(mkarm.Elf(read_bytes(self.elf)), b"Test", b"ARMC", 1, 1024)
 
     def test_loader_comes_first(self):
-        elf = mkarm.Elf(open(self.elf, "rb").read())
+        elf = mkarm.Elf(read_bytes(self.elf))
         loader_end = elf.symbol("__grimpalm_loader_end").value
         for name in ("__grimpalm_load", "__grimpalm_unload", "__grimpalm_call_68k", "_start"):
             symbol = elf.symbol(name)
@@ -232,21 +247,21 @@ class ArmImageTests(unittest.TestCase):
                                   position_flags=["-fPIC"])
         elf = link(directory, self.objects[:-1] + objects, "pic.elf")
         with self.assertRaisesRegex(ValueError, "not position independent"):
-            mkarm.link_image(mkarm.Elf(open(elf, "rb").read()), b"Test", b"ARMC", 1, 64000)
+            mkarm.link_image(mkarm.Elf(read_bytes(elf)), b"Test", b"ARMC", 1, 64000)
 
     def test_prc(self):
         output = os.path.join(self.directory, "program.prc")
         image = os.path.join(self.directory, "program.arm")
-        open(image, "wb").write(self.image)
+        write_bytes(image, self.image)
         subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkprc.py"), output, "--arm", image,
                         "--name", "Program", "--creator", "Test", "--timestamp", str(prc.palm_time(0))],
                        check=True, capture_output=True)
-        data = open(output, "rb").read()
+        data = read_bytes(output)
         database = prc.parse(data)
         self.assertEqual(database.serialise(), data)
         self.assertEqual(database.resource("ARMC", 1).data, self.image)
         self.assertEqual(database.resource("code", 0).data, mkprc.CODE_ZERO)
-        self.assertEqual(database.resource("code", 1).data, open(LauncherTests.binary, "rb").read())
+        self.assertEqual(database.resource("code", 1).data, read_bytes(LauncherTests.binary))
         self.assertEqual(database.resource("tAIN", 1000).data, b"Program\0")
         self.assertEqual(database.kind, b"appl")
 
@@ -264,10 +279,10 @@ class FakePalmTests(unittest.TestCase):
         shutil.rmtree(cls.directory)
 
     def package(self, chunk_size):
-        image = mkarm.link_image(mkarm.Elf(open(self.elf, "rb").read()), b"Test", b"ARMC", 1, chunk_size)
+        image = mkarm.link_image(mkarm.Elf(read_bytes(self.elf)), b"Test", b"ARMC", 1, chunk_size)
         path = os.path.join(self.directory, "program-%d.arm" % chunk_size)
         output = os.path.join(self.directory, "program-%d.prc" % chunk_size)
-        open(path, "wb").write(image)
+        write_bytes(path, image)
         subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkprc.py"), output, "--arm", path,
                         "--name", "Program", "--creator", "Test"], check=True, capture_output=True)
         return prc.read(output), armres.Header.unpack(image)
@@ -288,6 +303,36 @@ class FakePalmTests(unittest.TestCase):
             fake = fakepalm.FakePalm(database)
             self.assertEqual(fake.run(command), expected)
             self.assertFalse(fake.features)
+
+    def test_through_the_launcher(self):
+        database, _ = self.package(4096)
+        fake = fakepalm.FakePalm(database)
+        self.assertEqual(fake.launch(0), 117)
+        self.assertEqual(fake.alerts, [])
+        traps = [trap for trap, _ in fake.calls]
+        self.assertEqual(traps[0], 0xA08F)
+        self.assertEqual(traps[-1], 0xA090)
+        self.assertIn(0xA45A, traps)
+
+    def test_launcher_ignores_other_launch_codes(self):
+        database, _ = self.package(64000)
+        fake = fakepalm.FakePalm(database)
+        self.assertEqual(fake.launch(3), 0)
+        self.assertEqual([trap for trap, _ in fake.calls], [0xA08F, 0xA090])
+
+    def test_launcher_refuses_old_systems(self):
+        database, _ = self.package(64000)
+        for rom_version, processor in ((0x04103000, 0x00030000), (0x05213000, 0x01000000)):
+            fake = fakepalm.FakePalm(database, rom_version=rom_version, processor=processor)
+            self.assertEqual(fake.launch(0), 0x050C)
+            self.assertEqual(fake.alerts, [1000])
+            self.assertNotIn(0xA45A, [trap for trap, _ in fake.calls])
+
+    def test_launcher_reports_a_failed_load(self):
+        database, _ = self.package(64000)
+        fake = fakepalm.FakePalm(database, heap_limit=64)
+        self.assertEqual(fake.launch(0), 0xFFFFFFFF)
+        self.assertEqual(fake.alerts, [1001])
 
     def test_runs_twice_after_relocation(self):
         database, header = self.package(64000)

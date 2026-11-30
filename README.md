@@ -1,0 +1,163 @@
+# grimpalm
+
+A CMake toolchain for Palm OS programs. It builds ARM-native Palm OS 5 applications with clang and lld, then `tools/mkarm.py` turns the linked ELF into a code image and `tools/mkprc.py` packages it, with a small 68k launcher, as a `.prc`.
+
+## Targets
+
+| Target | `GRIMPALM_ARCH` | `GRIMPALM_CPU` | `GRIMPALM_DEVICE` |
+| --- | --- | --- | --- |
+| Palm OS 5 on ARM: Tungsten T, T2, T3, T5, C, TX, Zire 72, Treo 600 and 650, LifeDrive | `arm` | `armv4t` (default), `armv5te` | `t3`, `tt`, `tt2`, `t5`, `tc`, `tx`, `zire72`, `treo600`, `treo650`, `lifedrive` |
+| Palm OS 4 and earlier on 68k: m500, m505 and others | `m68k` | | not built yet, see [68k](#68k) |
+
+- `armv4t` code runs on every Palm OS 5 device. `armv5te` is for XScale and later (T3, TC, T5, TX, Zire 72, Treo 650, LifeDrive), and choosing one of those devices picks it.
+- `GRIMPALM_DEVICE` defines `GRIMPALM_DEVICE_<NAME>` (`GRIMPALM_DEVICE_T3`) for code that wants it. Nothing else depends on it yet.
+
+## LLVM
+
+Any LLVM with the ARM backend and lld: Homebrew's (`brew install llvm lld cmake`), Ubuntu's, or Grimace's llvm-builds. The target is plain `armv4t-none-eabi` or `armv5te-none-eabi`, so no patches are needed. Homebrew's LLVM 23 and llvm-builds' LLVM 24 both build the examples.
+
+- The toolchain uses, in order: `GRIMPALM_LLVM_ROOT` (a CMake setting or environment variable), `llvm` in this folder (a link to an LLVM install), Homebrew's LLVM, then the `clang` on `PATH`.
+- C is compiled with `-fropi -frwpi` (below). Assembly isn't: an assertions-enabled clang asserts in its integrated assembler (`cc1as_main.cpp`, "Invalid PIC model") when given `-fropi` for a `.S` file, and the flags don't change hand-written assembly anyway.
+
+## Usage
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(myapp C)
+include(Grimpalm)
+
+grimpalm_add_executable(myapp main.c NAME "My App" CREATOR MyAp VERSION 1.0 ICON icon.png)
+```
+
+```sh
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=/path/to/grimpalm/cmake/toolchain.cmake -DGRIMPALM_DEVICE=t3
+cmake --build build
+```
+
+This gives `build/myapp.prc`, with the linked `myapp.elf` and the code image `myapp.arm` beside it. Install the `.prc` with a HotSync, a beam, or a card.
+
+The program's entry point is `PilotMain`, as in a 68k application:
+
+```c
+#include <PalmOS.h>
+
+UInt32 PilotMain(UInt16 command, MemPtr commandParameters, UInt16 launchFlags) {
+    if (command != sysAppLaunchCmdNormalLaunch) {
+        return 0;
+    }
+    ...
+}
+```
+
+### Functions
+
+`grimpalm_add_executable(target [EXCLUDE_FROM_ALL] NAME name CREATOR code [TYPE type] [VERSION text] [DATABASE_NAME name] [OUTPUT file.prc] [ICON png] [SMALL_ICON png] [CHUNK_SIZE bytes] [RESOURCES type id file ...] sources...)`
+
+| Option | |
+| --- | --- |
+| `NAME` | the name the launcher shows (`tAIN`), and the database name unless `DATABASE_NAME` is given |
+| `CREATOR` | the four character creator code. Register real ones with the creator ID database; all lower case ones are Palm's |
+| `ICON`, `SMALL_ICON` | PNGs (8-bit, any colour type) for the launcher's icon and list icon. Each becomes a bitmap family: 1-bit and 16-bit at low density and 16-bit at double density, 32x22 and 64x44, 15x9 and 30x18. Without them the icon is a plain gradient |
+| `CHUNK_SIZE` | the largest `ARMC` resource, 64000 bytes by default. HotSync won't install resources over 64 KB |
+| `RESOURCES` | more resources, as type, ID and file triples |
+
+### Settings
+
+| Setting | |
+| --- | --- |
+| `GRIMPALM_ARCH` | `arm` |
+| `GRIMPALM_CPU` | `armv4t` or `armv5te` |
+| `GRIMPALM_DEVICE` | a device from the table above, or empty |
+| `CMAKE_BUILD_TYPE` | `MinSizeRel` by default (`-Os`). `Release` gives `-O2`, `Debug` `-g` |
+
+## How it runs
+
+Palm OS 5 runs 68k applications under PACE, and an application reaches ARM code through `PceNativeCall`. A grimpalm `.prc` has:
+
+| Resource | |
+| --- | --- |
+| `code` 1 | `runtime/m68k/launcher.s`: 264 bytes of 68k. It calls `SysAppStartup`, and for a normal launch checks for Palm OS 5 and an ARM processor, locks `ARMC` 1 and calls it with `PceNativeCall`, passing the `SysAppInfoType`. Other launch codes return 0 without running the ARM code. On an older device it shows `Talt` 1000 and returns `sysErrRomIncompatible` |
+| `code` 0, `data` 0 | what `SysAppStartup` expects for a 68k application with 24 bytes of unused globals, as CodeWarrior writes them |
+| `ARMC` 1 to n | the code image, in chunks |
+| `pref` 0, `tAIN` 1000, `tver` 1000, `tAIB` 1000 and 1001, `Talt` 1000 and 1001 | the usual application resources and the launcher's two alerts |
+
+The code image is the ELF's code and read-only data, linked at 0, then its initialised data, then a relocation table. It starts with a branch over a 60-byte header (`include/grimpalm/image.h`).
+
+- Code is compiled `-fropi -frwpi`: code and read-only data are addressed relative to the PC, so the code runs where Palm OS put the resource, and writable data relative to `r9`, so it can be anywhere. `runtime/loader.c` allocates the data and bss in the dynamic heap, copies the initialised data in, applies the relocations and points `r9` at it.
+- Palm OS keeps its own value in `r9`, so every call into the system goes through `__grimpalm_call_68k` in `runtime/arm/start.S`, which puts the system's back for the call.
+- Relocations are pointers in initialised data: to data, code or read-only data. They're applied to the copy in the heap at every launch. Pointers in read-only data (`const char *const names[]`) live with the code in the resource, so the loader writes those with `DmWrite`, and only when the value differs from what's there, so a second launch from the same place writes nothing.
+- A code image over one chunk can't run in place, as the chunks aren't contiguous. The loader copies them into feature memory (`FtrPtrNew`, the storage heap) with `DmWrite`, relocating each chunk on the way, runs it from there and frees it on exit. The loader and startup code are linked first and `tools/mkarm.py` refuses a chunk size that doesn't hold them, so they always run from `ARMC` 1.
+- Memory: `malloc` uses `MemPtrNew` up to 65000 bytes and `MemChunkNew` with the allow-large flag above that, owned by the application. `PilotMain` returning frees whatever is left.
+
+## API
+
+`#include <PalmOS.h>` declares the Palm OS API the runtime wraps, with Palm's names and native (little-endian) types and structures. Each function marshals its arguments onto a big-endian 68k stack frame and calls the trap through PACE, then converts what comes back.
+
+| Header | Declares |
+| --- | --- |
+| `palm/system.h` | `FtrGet`, `FtrSet`, `FtrUnregister`, `FtrPtrNew`, `FtrPtrFree`, `SysTicksPerSecond`, `SysRandom`, `SysTaskDelay`, launch codes and flags, processor and ROM version features |
+| `palm/memory.h` | `MemPtrNew`, `MemChunkNew`, `MemPtrFree`, `MemPtrSize`, `MemPtrResize`, `MemPtrOwner`, `MemHandle*`, `MemMove`, `MemSet`, `MemHeapFreeBytes` |
+| `palm/data.h` | `DmGetResource`, `DmGet1Resource`, `DmReleaseResource`, `DmWrite`, `DmSet` |
+| `palm/time.h` | `TimGetTicks`, `TimGetSeconds`, `TimSecondsToDateTime` |
+| `palm/event.h` | `EvtGetEvent`, `EvtAddEventToQueue`, `SysHandleEvent`, `EvtGetPen`, `EvtGetPenNative`, `EvtResetAutoOffTimer`, `KeyCurrentState`, `KeySetMask`, the event types, virtual characters, 5-way navigator bits and key bits |
+| `palm/window.h` | `WinGetDisplayWindow`, `WinGetBitmap`, `WinGetBounds`, `WinSetBounds`, `WinGetDisplayExtent`, `WinScreenMode`, `WinScreenLock`, `WinScreenGetAttribute`, `WinSetCoordinateSystem`, `WinSetConstraintsSize`, `WinDrawChars` and others |
+| `palm/bitmap.h` | `BmpGetBits`, `BmpGetDimensions`, `BmpGetBitDepth`, `BmpGetDensity`, `BmpGetVersion` |
+| `palm/form.h` | `FrmNewForm`, `FrmSetActiveForm`, `FrmGetWindowHandle`, `FrmDrawForm`, `FrmCloseAllForms`, `FrmAlert`, `FrmSetDIAPolicyAttr` |
+| `palm/pins.h` | the Pen Input Manager, for the dynamic input area: `PINSetInputAreaState`, `PINSetInputTriggerState`, `StatHide`, `StatShow` and their constants |
+| `palm/preferences.h` | `PrefGetAppPreferences`, `PrefSetAppPreferences` |
+| `palm/sound.h` | `SndStreamCreate` and the stream functions, `SndPlaySystemSound`. An ARM-native stream callback (`armNative` true) is called through a trampoline that sets the program's `r9` |
+| `grimpalm/call.h` | `grimpalm_trap`, `grimpalm_selector_trap` and the big-endian helpers, to call a trap the headers don't wrap |
+
+- `EventType` is converted a 16-bit word at a time, so the header fields and `data.keyDown` read as usual. A 32-bit field in `data` reads with `EvtGetPointer(event, index)`, and an event passed back to `SysHandleEvent` or `EvtAddEventToQueue` converts back exactly.
+- Traps that dispatch on a selector in `D2` (the high-density and Pen Input Manager functions) are called through a 20-byte 68k function the runtime writes into its data, as PACE can only pass arguments on the stack.
+- One-byte arguments (`Boolean`, `UInt8`, and enums such as `WinScreenModeOperation`) take two bytes on the 68k stack with the value in the first, as CodeWarrior pushes them. That's checked against 68k applications' calls to `WinScreenMode` and `WinScreenGetAttribute`.
+
+The headers are written from PalmSource's public documentation: the Palm OS Programmer's API Reference and Companion for Palm OS 5, "Palm OS 5 ARM Programming", "Applications and the Dynamic Input Area", and palmOne's 5-way navigator guide, in [ardiri/dev-palmos](https://github.com/ardiri/dev-palmos). Trap and selector numbers and constants are facts taken from the Palm OS 5 SDK (68K) R3's headers. No SDK header, sample or library is copied.
+
+## Runtime
+
+`grimpalm::runtime` is always linked, and a program only gets the parts it calls.
+
+| Part | Gives |
+| --- | --- |
+| `runtime/arm/start.S`, `runtime/loader.c`, `runtime/startup.c` | the entry point, the loader, constructors (`.init_array`), `PilotMain`, `atexit` handlers and destructors |
+| `runtime/palm` | the API above |
+| `runtime/libc` | `memcpy`, `memmove`, `memset` (a word at a time where they can), `memcmp`, `memchr`, the `str*` functions in `string.h`, `malloc`, `calloc`, `realloc`, `free`, `atexit`, `abs`, `labs`, `rand`, `srand`, `qsort` (insertion sort) |
+| `runtime/compiler-rt` | LLVM's builtins, `e5e7bbf3`: soft float, 64-bit and 32-bit division, the ARM EABI helpers. Apache 2.0 with LLVM exceptions, `runtime/compiler-rt/LICENSE.TXT` |
+
+`stdint.h`, `stddef.h`, `stdbool.h` and the other freestanding headers are clang's.
+
+## Tools
+
+| Tool | |
+| --- | --- |
+| `tools/mkarm.py` | ELF to code image. It accepts only position-independent relocations, plus absolute ones in data and read-only data, and names the symbol for anything else (so code built without `-fropi -frwpi`, or with `-fPIC`, fails here) |
+| `tools/armres.py` | checks a code image and lists its relocations |
+| `tools/mkprc.py` | code image to `.prc` |
+| `tools/prc.py` | `dump`, `extract` or `check` (parse and rewrite, byte for byte) a `.prc` or `.pdb` |
+| `tools/bitmap.py` | PNG to a `Tbmp`/`tAIB` bitmap family. `prc.py dump` uses it to describe bitmaps |
+| `tools/asm68k.py` | assembles `runtime/m68k/launcher.s` into `launcher.bin`, which is checked in. It knows only the forms the launcher uses |
+
+## Checks
+
+`make check` runs `tests/test_tools.py`, checks `launcher.bin` against its source, builds the examples for `DEVICE` (`t3` by default) and runs them against `tests/fakepalm.py`.
+
+`tests/fakepalm.py` runs a `.prc` under [Unicorn](https://www.unicorn-engine.org/) (`pip install unicorn`): the 68k launcher on a 68000 and the ARM code on an ARM926, sharing memory, with the traps they call answered by a fake Palm OS. It fails on any trap it doesn't know, a call into the system without the system's `r9`, a write to the storage heap other than through `DmWrite`, an unbalanced stack or a chunk left allocated, and can save the framebuffer as a PNG (`--screenshot`).
+
+`tests/test_tools.py` checks:
+
+- `.prc` writing, parsing and byte-for-byte rewriting, and bitmap families. `prc.py check` also round-trips real applications.
+- `launcher.bin` against its source, both through `asm68k.py` and through binutils' m68k disassembler.
+- A test program full of pointers in data and read-only data: its image, relocated by `armres.py` as the loader does, matches the same objects linked at other code and data addresses, byte for byte.
+- The same program run by `fakepalm.py`: in place, gathered from several chunks, twice, and through the launcher, including the launcher's refusal on Palm OS 4 and its alert when loading fails.
+
+No emulator runs Palm OS 5 ARM code: POSE, CloudpilotEmu and Mu are 68k, and Palm's Simulator runs PACE natives as Windows DLLs. A real device is the test.
+
+## 68k
+
+Palm OS 4 devices such as the m500 (16-level grey) and m505 (colour), 160x160 on a Dragonball VZ, need 68k code. That needs:
+
+- LLVM's M68k backend (experimental, and not in these LLVM builds), with Palm's conventions: structures aligned to 2 bytes, one-byte arguments in the first byte of a 2-byte slot, pointers returned in `A0`, and system calls as `trap #15` followed by the trap number, with selectors in `D2`.
+- Globals addressed relative to `A5`, which `SysAppStartup` allocates from `code` 0's sizes and fills from `data` 0, and whose relocations `data` 0 also carries in its compressed format.
+- Code in `code` resources of up to 32 KB, as branches reach 32 KB either way, with a jump table in `code` 0 for calls between them.
+- `GRIMPALM_ARCH=m68k` is reserved for this. The headers and `tools/prc.py`, `tools/bitmap.py` and `tools/mkprc.py`'s resources carry over; the trap wrappers would become direct `trap #15` calls.
