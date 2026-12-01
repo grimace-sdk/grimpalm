@@ -269,6 +269,8 @@ class FakePalm:
         self.unicorn.mem_write(buffer, event)
 
     def dispatch(self, trap, selector, arguments):
+        if trap == 0xA130:
+            return 0
         if trap == 0xA013:
             return self.allocate(arguments.long())
         if trap == 0xA011:
