@@ -73,6 +73,7 @@ int grimpalm_screen_input_area_open(grimpalm_screen *screen) {
 }
 
 void grimpalm_screen_refresh(grimpalm_screen *screen) {
+    screen->stale = 0;
     Coord extent_x = 160;
     Coord extent_y = 160;
     WinGetDisplayExtent(&extent_x, &extent_y);
@@ -103,7 +104,7 @@ int grimpalm_screen_changed(grimpalm_screen *screen) {
     Coord extent_x = 0;
     Coord extent_y = 0;
     WinGetDisplayExtent(&extent_x, &extent_y);
-    if (extent_x == screen->extent_x && extent_y == screen->extent_y) {
+    if (!screen->stale && extent_x == screen->extent_x && extent_y == screen->extent_y) {
         return 0;
     }
     grimpalm_screen_refresh(screen);
@@ -151,7 +152,7 @@ int grimpalm_screen_handle_event(grimpalm_screen *screen, const EventType *event
         if (screen->input_area_api == GRIMPALM_INPUT_AREA_PINS) {
             PINSetInputTriggerState(pinInputTriggerEnabled);
         }
-        grimpalm_screen_refresh(screen);
+        screen->stale = 1;
         return 1;
     }
     return 0;

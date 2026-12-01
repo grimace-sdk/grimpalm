@@ -50,6 +50,7 @@ APP_STOP_EVENT = 22
 NIL_EVENT = 0
 PEN_DOWN_EVENT = 1
 PEN_UP_EVENT = 2
+WIN_ENTER_EVENT = 5
 PEN_MOVE_EVENT = 3
 KEY_DOWN_EVENT = 4
 
@@ -696,6 +697,8 @@ def read_script(path):
             events.append(event(KEY_DOWN_EVENT, character=numbers[0], key_code=numbers[1], modifiers=numbers[2]))
         elif words[0] == "shot":
             events.append(os.path.join(os.path.dirname(os.path.abspath(path)), words[1]))
+        elif words[0] == "enter":
+            events.append(event(WIN_ENTER_EVENT, character=FORM_WINDOW >> 16, key_code=FORM_WINDOW & 0xFFFF))
         elif words[0] == "area" and words[1] in ("open", "closed"):
             events.append(("area", words[1]))
         elif words[0] == "stop":
@@ -716,7 +719,7 @@ def main():
                         help="which input area API the fake device has: PalmSource's, palmOne's (Tungsten T3) or none")
     parser.add_argument("--native", action="store_true", help="call the ARM code directly, not through the 68k launcher")
     parser.add_argument("--script", help="events to send instead of the default ones: nil [count], down x y, move x y, "
-                                         "up x y, key chr [code [modifiers]], area open|closed, shot file.png, stop")
+                                         "up x y, key chr [code [modifiers]], area open|closed, enter (the form's window), shot file.png, stop")
     parser.add_argument("--launches", type=int, default=1, help="launch this many times, keeping preferences")
     arguments = parser.parse_args()
     events = [event(NIL_EVENT)] * 3 + [

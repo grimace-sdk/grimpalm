@@ -31,6 +31,7 @@ typedef struct grimpalm_screen {
     Boolean pin_library_loaded;
     Boolean status_library_loaded;
     Boolean status_library_open;
+    Boolean stale;
 } grimpalm_screen;
 
 int grimpalm_screen_open(grimpalm_screen *screen, UInt16 formID, int closeInputArea);
