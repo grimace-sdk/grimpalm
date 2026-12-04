@@ -154,6 +154,11 @@ class LauncherTests(unittest.TestCase):
         code, _ = asm68k.assemble(read_text(self.source))
         self.assertEqual(code, read_bytes(self.binary))
 
+    def test_variant_binaries_match_sources(self):
+        for name in ("launcher_reset", "launcher_panel"):
+            code, _ = asm68k.assemble(read_text(os.path.join(ROOT, "runtime", "m68k", name + ".s")))
+            self.assertEqual(code, read_bytes(os.path.join(ROOT, "runtime", "m68k", name + ".bin")))
+
     @unittest.skipUnless(M68K_OBJDUMP, "needs an objdump with m68k")
     def test_disassembly_matches_source(self):
         result = subprocess.run([M68K_OBJDUMP, "-D", "-b", "binary", "-m", "m68k:68000", self.binary],
@@ -284,13 +289,14 @@ class FakePalmTests(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.directory)
 
-    def package(self, chunk_size):
+    def package(self, chunk_size, launcher=None):
         image = mkarm.link_image(mkarm.Elf(read_bytes(self.elf)), b"Test", b"ARMC", 1, chunk_size)
         path = os.path.join(self.directory, "program-%d.arm" % chunk_size)
         output = os.path.join(self.directory, "program-%d.prc" % chunk_size)
         write_bytes(path, image)
+        options = ["--launcher", launcher] if launcher else []
         subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkprc.py"), output, "--arm", path,
-                        "--name", "Program", "--creator", "Test"], check=True, capture_output=True)
+                        "--name", "Program", "--creator", "Test", *options], check=True, capture_output=True)
         return prc.read(output), armres.Header.unpack(image)
 
     def test_one_chunk_with_code_relocations(self):
@@ -345,6 +351,27 @@ class FakePalmTests(unittest.TestCase):
 
     def test_launcher_ignores_other_launch_codes(self):
         database, _ = self.package(64000)
+        fake = fakepalm.FakePalm(database)
+        self.assertEqual(fake.launch(3), 0)
+        self.assertEqual([trap for trap, _ in fake.calls], [0xA08F, 0xA090])
+
+    def test_reset_launcher_also_runs_at_reset(self):
+        database, _ = self.package(64000, os.path.join(ROOT, "runtime", "m68k", "launcher_reset.bin"))
+        fake = fakepalm.FakePalm(database)
+        fake.launch(5)
+        self.assertIn(0xA45A, [trap for trap, _ in fake.calls])
+        fake = fakepalm.FakePalm(database)
+        self.assertEqual(fake.launch(3), 0)
+        self.assertEqual([trap for trap, _ in fake.calls], [0xA08F, 0xA090])
+        fake = fakepalm.FakePalm(database)
+        self.assertEqual(fake.launch(0), 117)
+
+    def test_panel_launcher_runs_for_panel_launch_codes(self):
+        database, _ = self.package(64000, os.path.join(ROOT, "runtime", "m68k", "launcher_panel.bin"))
+        for command in (13, 5):
+            fake = fakepalm.FakePalm(database)
+            fake.launch(command)
+            self.assertIn(0xA45A, [trap for trap, _ in fake.calls])
         fake = fakepalm.FakePalm(database)
         self.assertEqual(fake.launch(3), 0)
         self.assertEqual([trap for trap, _ in fake.calls], [0xA08F, 0xA090])

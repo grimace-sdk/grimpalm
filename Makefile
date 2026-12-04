@@ -17,6 +17,8 @@ check-tools:
 
 check-launcher:
 	$(PYTHON) tools/asm68k.py --check runtime/m68k/launcher.s runtime/m68k/launcher.bin
+	$(PYTHON) tools/asm68k.py --check runtime/m68k/launcher_reset.s runtime/m68k/launcher_reset.bin
+	$(PYTHON) tools/asm68k.py --check runtime/m68k/launcher_panel.s runtime/m68k/launcher_panel.bin
 
 check-examples: examples
 	for prc in build/examples-$(DEVICE)/*.prc; do $(PYTHON) tools/prc.py check $$prc || exit 1; done
@@ -28,6 +30,8 @@ check-examples: examples
 
 launcher:
 	$(PYTHON) tools/asm68k.py runtime/m68k/launcher.s runtime/m68k/launcher.bin
+	$(PYTHON) tools/asm68k.py runtime/m68k/launcher_reset.s runtime/m68k/launcher_reset.bin
+	$(PYTHON) tools/asm68k.py runtime/m68k/launcher_panel.s runtime/m68k/launcher_panel.bin
 
 clean:
 	rm -rf build

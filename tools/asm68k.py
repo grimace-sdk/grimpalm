@@ -14,6 +14,8 @@ INSTRUCTIONS = {
     "lea %sp@(12),%sp": "4fef000c",
     "tstw %d0": "4a40",
     "tstw %a0@": "4a50",
+    "cmpiw #5,%a0@": "0c500005",
+    "cmpiw #13,%a0@": "0c50000d",
     "moveq #0,%d0": "7000",
     "moveq #0,%d3": "7600",
     "moveq #-1,%d1": "72ff",

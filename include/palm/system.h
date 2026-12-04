@@ -44,6 +44,8 @@ extern "C" {
 #define sysAppLaunchCmdSystemReset 5
 #define sysAppLaunchCmdAlarmTriggered 6
 #define sysAppLaunchCmdDisplayAlarm 7
+#define sysAppLaunchCmdPanelCalledFromApp 13
+#define sysAppLaunchCmdReturnFromPanel 14
 #define sysAppLaunchCmdNotify 50
 
 #define sysAppLaunchFlagNewThread 0x01

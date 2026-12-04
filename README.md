@@ -60,6 +60,8 @@ UInt32 PilotMain(UInt16 command, MemPtr commandParameters, UInt16 launchFlags) {
 | `ICON`, `SMALL_ICON` | PNGs (8-bit, any colour type) for the launcher's icon and list icon. Each becomes a bitmap family: 1-bit and 16-bit at low density and 16-bit at double density, 32x22 and 64x44, 15x9 and 30x18. Without them the icon is a plain gradient |
 | `CHUNK_SIZE` | the largest `ARMC` resource, 64000 bytes by default. HotSync won't install resources over 64 KB |
 | `STARTUP_ALERTS` | show an alert at each step of starting up, to find where a launch fails |
+| `RESET_LAUNCH` | also run `PilotMain` for `sysAppLaunchCmdSystemReset`, with `runtime/m68k/launcher_reset.s`. `PilotMain` must then check the launch code, as it runs at every reset without a form |
+| `TYPE panl` | a preference panel. It gets `runtime/m68k/launcher_panel.s`, which runs `PilotMain` for a normal launch, `sysAppLaunchCmdPanelCalledFromApp` (how Preferences opens panels on Palm OS 5) and `sysAppLaunchCmdSystemReset` |
 | `RESOURCES` | more resources, as type, ID and file triples |
 
 ### Settings
@@ -91,7 +93,7 @@ Palm OS 5 runs 68k applications under PACE, and an application reaches ARM code 
 
 | Resource | |
 | --- | --- |
-| `code` 1 | `runtime/m68k/launcher.s`: 264 bytes of 68k. It calls `SysAppStartup`, and for a normal launch checks for Palm OS 5 and an ARM processor, locks `ARMC` 1 and calls it with `PceNativeCall`, passing the `SysAppInfoType`. Other launch codes return 0 without running the ARM code. On an older device it shows `Talt` 1000 and returns `sysErrRomIncompatible` |
+| `code` 1 | `runtime/m68k/launcher.s`: 264 bytes of 68k. It calls `SysAppStartup`, and for a normal launch checks for Palm OS 5 and an ARM processor, locks `ARMC` 1 and calls it with `PceNativeCall`, passing the `SysAppInfoType`. Other launch codes return 0 without running the ARM code; `launcher_reset.s` (272 bytes) is the same but also runs it for `sysAppLaunchCmdSystemReset`, and `launcher_panel.s` (280 bytes) for that and `sysAppLaunchCmdPanelCalledFromApp`. On an older device it shows `Talt` 1000 and returns `sysErrRomIncompatible` |
 | `code` 0, `data` 0 | what `SysAppStartup` expects for a 68k application with 24 bytes of unused globals, as CodeWarrior writes them |
 | `ARMC` 1 to n | the code image, in chunks |
 | `pref` 0, `tAIN` 1000, `tver` 1000, `tAIB` 1000 and 1001, `Talt` 1000 and 1001 | the usual application resources and the launcher's two alerts |
@@ -154,11 +156,11 @@ The headers are written from PalmSource's public documentation: the Palm OS Prog
 | `tools/mkprc.py` | code image to `.prc` |
 | `tools/prc.py` | `dump`, `extract` or `check` (parse and rewrite, byte for byte) a `.prc` or `.pdb` |
 | `tools/bitmap.py` | PNG to a `Tbmp`/`tAIB` bitmap family. `prc.py dump` uses it to describe bitmaps |
-| `tools/asm68k.py` | assembles `runtime/m68k/launcher.s` into `launcher.bin`, which is checked in. It knows only the forms the launcher uses |
+| `tools/asm68k.py` | assembles `runtime/m68k/launcher.s` into `launcher.bin` `launcher_reset.s` into `launcher_reset.bin` and `launcher_panel.s` into `launcher_panel.bin`, which are checked in. It knows only the forms the launcher uses |
 
 ## Checks
 
-`make check` runs `tests/test_tools.py`, checks `launcher.bin` against its source, builds the examples for `DEVICE` (`t3` by default) and runs them against `tests/fakepalm.py`.
+`make check` runs `tests/test_tools.py`, checks the three launchers against their sources, builds the examples for `DEVICE` (`t3` by default) and runs them against `tests/fakepalm.py`.
 
 `tests/fakepalm.py` runs a `.prc` under [Unicorn](https://www.unicorn-engine.org/) (`pip install unicorn`): the 68k launcher on a 68000 and the ARM code on an ARM926, sharing memory, with the traps they call answered by a fake Palm OS. It fails on any trap it doesn't know, a system-use-only trap (as PACE does, with the same "Sys 0505 (0, n)"), a call into the system without the system's `r9`, a write to the storage heap other than through `DmWrite`, a `DmWrite` into a resource, past the end of a chunk or not at a chunk's start, `FtrPtrNew` over 64 KB, `MemChunkNew` for another owner, an unbalanced stack or a chunk left allocated, and can save the framebuffer as a PNG (`--screenshot`). `--script` sends events from a file (`nil 100`, `down x y`, `move x y`, `up x y`, `key chr code modifiers`, `area open` or `area closed` as the slider would, `shot file.png`, `stop`), `--launches` runs it again keeping the preferences, and `--input-area` picks the device's input area API.
 
