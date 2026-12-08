@@ -495,10 +495,22 @@ class M68kImageTests(unittest.TestCase):
         expected_code = elf.contents(elf.section(".text"))
         expected_data = elf.contents(elf.section(".data")) + bytes(elf.section(".bss").size)
         code, data = armres.load(self.image, code_base, data_base)
-        header_end = armres.HEADER_OFFSET + armres.HEADER_SIZE
+        table_end = armres.SEGMENT_TABLE_OFFSET + armres.SEGMENT_TABLE_SIZE
         self.assertEqual(code[:armres.HEADER_OFFSET], expected_code[:armres.HEADER_OFFSET])
-        self.assertEqual(code[header_end:], expected_code[header_end:])
+        self.assertEqual(code[table_end:], expected_code[table_end:])
         self.assertEqual(data, expected_data)
+
+    def test_segments(self):
+        header = armres.Header.unpack(self.image)
+        self.assertEqual(armres.segments(self.image, header), [(0, header.code_size)])
+        image = self.make_image(16384)
+        header, problems = armres.check(image)
+        self.assertEqual(problems, [])
+        spans = armres.segments(image, header)
+        self.assertGreater(len(spans), 1)
+        self.assertTrue(all(end - start <= 16384 for start, end in spans))
+        self.assertEqual(b"".join(armres.chunks(image)[:-1]), image[:header.code_size])
+        self.assertEqual(armres.chunks(image)[-1], image[header.data_offset:])
 
     def test_loader_comes_first(self):
         elf = mkarm.Elf(read_bytes(self.elf))
@@ -506,7 +518,7 @@ class M68kImageTests(unittest.TestCase):
         for name in ("_start", "__grimpalm_load", "__grimpalm_unload", "__grimpalm_m68k_call", "__grimpalm_call_68k",
                      "__mulsi3"):
             self.assertLess(elf.symbol(name).value, loader_end, name)
-        self.assertLess(loader_end, 8192)
+        self.assertLess(loader_end, 16384)
 
     def test_loader_without_fpic_is_rejected(self):
         directory = tempfile.mkdtemp(prefix="grimpalm-nopic-", dir=self.directory)
@@ -519,7 +531,7 @@ class M68kImageTests(unittest.TestCase):
 
     def test_prc(self):
         database = self.package(64000)
-        self.assertEqual(database.resource("code", 1).data, self.image)
+        self.assertEqual([database.resource("code", index + 1).data for index in range(2)], armres.chunks(self.image))
         self.assertIsNone(database.resource("ARMC", 1))
         self.assertIsNone(database.resource("Talt", 1000))
         self.assertIsNone(database.resource("Smrt", 1000))
@@ -527,7 +539,7 @@ class M68kImageTests(unittest.TestCase):
 
     @unittest.skipUnless(fakepalm, "needs the unicorn module")
     def test_runs_on_palm_os_4(self):
-        for chunk_size in (64000, 8192):
+        for chunk_size in (64000, 16384):
             database = self.package(chunk_size)
             for command, expected in ((0, 117), (1, 0)):
                 fake = fakepalm.FakePalm(database, rom_version=0x04003000, input_area="none")
@@ -537,7 +549,7 @@ class M68kImageTests(unittest.TestCase):
 
     @unittest.skipUnless(fakepalm, "needs the unicorn module")
     def test_falls_back_to_the_heap(self):
-        database = self.package(8192)
+        database = self.package(16384)
         fake = fakepalm.FakePalm(database, rom_version=0x04003000, input_area="none")
         original = fakepalm.MAXIMUM_FEATURE_CHUNK
         fakepalm.MAXIMUM_FEATURE_CHUNK = 4096

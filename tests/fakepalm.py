@@ -397,7 +397,10 @@ class FakePalm:
             return SCREEN_BITMAP
         if trap == 0xA44E:
             bitmap, width, height, row_bytes = (arguments.long() for _ in range(4))
-            for pointer, value in ((width, SCREEN_WIDTH), (height, SCREEN_HEIGHT), (row_bytes, SCREEN_WIDTH * 2)):
+            dimensions = (SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH * 2)
+            if bitmap in self.bitmaps:
+                dimensions = struct.unpack(">hhH", self.read(bitmap, 6))
+            for pointer, value in zip((width, height, row_bytes), dimensions):
                 if pointer:
                     self.unicorn.mem_write(pointer, struct.pack(">H", value))
             return 0

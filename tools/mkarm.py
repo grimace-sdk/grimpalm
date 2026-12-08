@@ -29,6 +29,9 @@ R_68K_32 = 1
 M68K_ABSOLUTE_TYPES = {R_68K_32}
 M68K_PC_RELATIVE_TYPES = {4, 5, 6, 13, 14, 15}
 M68K_PC_OPERAND_TYPES = {5, 6, 14, 15}
+STT_OBJECT = 1
+STT_FUNC = 2
+STT_SECTION = 3
 M68K_POSITION_INDEPENDENT_TYPES = {0} | M68K_PC_RELATIVE_TYPES
 M68K_RELOCATION_NAMES = {
     2: "R_68K_16", 3: "R_68K_8", 7: "R_68K_GOT32", 8: "R_68K_GOT16", 9: "R_68K_GOT8", 10: "R_68K_GOT32O",
@@ -147,6 +150,33 @@ def symbol_description(elf, symbol_index):
     return "symbol %d" % symbol_index
 
 
+def segment_starts(elf, code_size, limit, loader_end, references):
+    text_index = elf.section(".text").index
+    candidates = set()
+    for symbol in elf.symbols:
+        if (symbol.section_index == text_index and symbol.info & 0xF in (STT_OBJECT, STT_FUNC)
+                and symbol.value % 2 == 0 and loader_end <= symbol.value < code_size):
+            candidates.add(symbol.value)
+    for location, kind, symbol, target in references:
+        if kind in M68K_PC_RELATIVE_TYPES:
+            low, high = min(location, target), max(location, target)
+            candidates = {candidate for candidate in candidates if not low < candidate <= high}
+        elif symbol.info & 0xF == STT_SECTION:
+            candidates.discard(target)
+        else:
+            candidates = {candidate for candidate in candidates if not symbol.value < candidate <= target}
+    candidates = sorted(candidates)
+    starts = [0]
+    while code_size - starts[-1] > limit:
+        options = [candidate for candidate in candidates if starts[-1] < candidate <= starts[-1] + limit]
+        if not options:
+            raise ValueError("no place to split the code into segments of %d bytes after 0x%x" % (limit, starts[-1]))
+        starts.append(options[-1])
+    if len(starts) > armres.MAXIMUM_SEGMENTS:
+        raise ValueError("the code needs %d segments, over %d" % (len(starts), armres.MAXIMUM_SEGMENTS))
+    return starts
+
+
 def link_image(elf, creator, resource_type, first_resource_id, chunk_size, flags=0):
     data_section = elf.section(".data")
     text_section = elf.section(".text")
@@ -193,7 +223,12 @@ def link_image(elf, creator, resource_type, first_resource_id, chunk_size, flags
             ABSOLUTE_TYPES, POSITION_INDEPENDENT_TYPES, RELOCATION_NAMES)
         unsupported = "is not position independent: build with -fropi -frwpi"
     relocations = []
+    references = []
     for target, offset, kind, symbol_index, addend in elf.relocations():
+        if elf.is_m68k and kind in absolute_types | M68K_PC_RELATIVE_TYPES:
+            symbol = elf.symbols[symbol_index]
+            if symbol.section_index not in (SHN_UNDEF, SHN_ABS):
+                references.append((offset, kind, symbol, symbol.value + addend))
         if elf.is_m68k and kind in M68K_PC_OPERAND_TYPES and offset < loader_end.value:
             destination = elf.symbols[symbol_index].value + addend
             if destination >= loader_end.value:
@@ -241,6 +276,18 @@ def link_image(elf, creator, resource_type, first_resource_id, chunk_size, flags
     if loader_end.value > chunk_size:
         raise ValueError("the loader ends at %d, past the first %d byte chunk" % (loader_end.value, chunk_size))
     chunk_count = max(1, (len(image) + chunk_size - 1) // chunk_size)
+    if elf.is_m68k:
+        starts = segment_starts(elf, len(code), chunk_size, loader_end.value, references)
+        if len(image) - data_offset > chunk_size:
+            raise ValueError("the data and relocations are %d bytes, over the %d byte limit for one resource" % (
+                len(image) - data_offset, chunk_size))
+        table = struct.pack(order + "I", len(starts)) + b"".join(struct.pack(order + "I", start) for start in starts)
+        area = image[armres.SEGMENT_TABLE_OFFSET:armres.SEGMENT_TABLE_OFFSET + armres.SEGMENT_TABLE_SIZE]
+        if len(area) < armres.SEGMENT_TABLE_SIZE or any(area):
+            raise ValueError("the segment table space after the header is missing or not empty")
+        image[armres.SEGMENT_TABLE_OFFSET:armres.SEGMENT_TABLE_OFFSET + len(table)] = table
+        flags |= armres.FLAG_SEGMENTED
+        chunk_count = len(starts) + 1
     header = armres.Header(
         byte_order=order, magic=armres.MAGIC, version=armres.VERSION, image_size=len(image), code_size=len(code),
         data_offset=data_offset, data_size=len(data), bss_size=bss_size, relocation_offset=relocation_offset,
@@ -281,7 +328,8 @@ def main():
         output.write(image)
     header = armres.Header.unpack(image)
     in_code = any(location & armres.RELOCATION_IN_CODE for location, _ in armres.relocations(image, header))
-    if (header.chunk_count > 1 or in_code) and header.image_size > armres.MAXIMUM_FEATURE_SIZE:
+    segmented = header.flags & armres.FLAG_SEGMENTED
+    if not segmented and (header.chunk_count > 1 or in_code) and header.image_size > armres.MAXIMUM_FEATURE_SIZE:
         sys.stderr.write("%s: warning: this %d byte image is over the %d bytes Palm OS documents for a feature memory "
                          "chunk, so it may be copied into the dynamic heap instead\n" % (arguments.output, header.image_size,
                                                                   armres.MAXIMUM_FEATURE_SIZE))

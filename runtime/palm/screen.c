@@ -3,6 +3,8 @@
 #include "PalmOS.h"
 #include "grimpalm/screen.h"
 
+#define PALM_OS_5_ROM_VERSION 0x05000000
+
 static void open_palmone_libraries(grimpalm_screen *screen) {
     UInt32 version = 0;
     if (FtrGet(pinLibCreator, pinFtrNumVersion, &version) != errNone) {
@@ -89,9 +91,14 @@ void grimpalm_screen_refresh(grimpalm_screen *screen) {
     UInt16 row_bytes = 0;
     BmpGetDimensions(bitmap, &width, &height, &row_bytes);
     UInt32 density = kDensityLow;
-    UInt32 format = pixelFormat565LE;
-    WinScreenGetAttribute(winScreenDensity, &density);
-    WinScreenGetAttribute(winScreenPixelFormat, &format);
+    UInt32 format = pixelFormat565;
+    UInt32 rom_version = 0;
+    FtrGet(sysFtrCreator, sysFtrNumROMVersion, &rom_version);
+    if (rom_version >= PALM_OS_5_ROM_VERSION) {
+        format = pixelFormat565LE;
+        WinScreenGetAttribute(winScreenDensity, &density);
+        WinScreenGetAttribute(winScreenPixelFormat, &format);
+    }
     screen->pixels = BmpGetBits(bitmap);
     screen->scale = density >= kDensityDouble ? 2 : 1;
     screen->width = extent_x * screen->scale < width ? extent_x * screen->scale : width;

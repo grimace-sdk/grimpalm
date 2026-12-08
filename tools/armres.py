@@ -19,6 +19,10 @@ FIELDS = (
     "data_link_base", "flags",
 )
 FLAG_STARTUP_ALERTS = 0x00000001
+FLAG_SEGMENTED = 0x00000002
+SEGMENT_TABLE_OFFSET = HEADER_OFFSET + HEADER_SIZE
+SEGMENT_TABLE_SIZE = 64
+MAXIMUM_SEGMENTS = 15
 STARTUP_ALERT = 1002
 
 
@@ -56,6 +60,16 @@ def relocations(image, header):
         yield struct.unpack_from(header.byte_order + "II", image, header.relocation_offset + index * 8)
 
 
+def segments(image, header):
+    if not header.flags & FLAG_SEGMENTED:
+        return []
+    count = struct.unpack_from(header.byte_order + "I", image, SEGMENT_TABLE_OFFSET)[0]
+    if not 1 <= count <= MAXIMUM_SEGMENTS:
+        raise ValueError("%d code segments, not 1 to %d" % (count, MAXIMUM_SEGMENTS))
+    starts = struct.unpack_from(header.byte_order + "%dI" % count, image, SEGMENT_TABLE_OFFSET + 4)
+    return [(start, starts[index + 1] if index + 1 < count else header.code_size) for index, start in enumerate(starts)]
+
+
 def check(image):
     header = Header.unpack(image)
     problems = []
@@ -67,7 +81,20 @@ def check(image):
         problems.append("relocations at %d overlap the data or are unaligned" % header.relocation_offset)
     if header.relocation_offset + header.relocation_count * 8 != len(image):
         problems.append("relocation table does not end the image")
-    if header.chunk_count != max(1, -(-len(image) // header.chunk_size)):
+    if header.flags & FLAG_SEGMENTED:
+        spans = segments(image, header)
+        if header.chunk_count != len(spans) + 1:
+            problems.append("%d chunks for %d code segments and the data" % (header.chunk_count, len(spans)))
+        previous = 0
+        for start, end in spans:
+            if start != previous or start % 2 or end <= start or end - start > header.chunk_size:
+                problems.append("code segment 0x%x to 0x%x is out of order, odd or over %d bytes" % (
+                    start, end, header.chunk_size))
+            previous = end
+        if len(image) - header.data_offset > header.chunk_size:
+            problems.append("the data and relocations are %d bytes, over %d" % (
+                len(image) - header.data_offset, header.chunk_size))
+    elif header.chunk_count != max(1, -(-len(image) // header.chunk_size)):
         problems.append("%d chunks of %d bytes do not cover %d bytes" % (
             header.chunk_count, header.chunk_size, len(image)))
     if header.data_size < 76:
@@ -108,6 +135,8 @@ def load(image, code_base, data_base):
 
 def chunks(image):
     header = Header.unpack(image)
+    if header.flags & FLAG_SEGMENTED:
+        return [image[start:end] for start, end in segments(image, header)] + [image[header.data_offset:]]
     return [image[offset:offset + header.chunk_size] for offset in range(0, len(image), header.chunk_size)]
 
 
@@ -120,6 +149,8 @@ def describe(image):
     text = "grimpalm image: code %d, data %d, bss %d, %d relocations (%d in code), %d %s chunk%s" % (
         header.code_size, header.data_size, header.bss_size, header.relocation_count, in_code, header.chunk_count,
         code(header.resource_type), "" if header.chunk_count == 1 else "s")
+    if header.flags & FLAG_SEGMENTED and not problems:
+        text += " (%d code segments and the data)" % len(segments(image, header))
     if problems:
         text += "; " + "; ".join(problems)
     return text

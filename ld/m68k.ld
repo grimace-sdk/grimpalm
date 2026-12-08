@@ -21,6 +21,7 @@ SECTIONS
     . = ALIGN(GRIMPALM_DATA_BASE, 8);
     .data : {
         KEEP(*(.data.grimpalm_context))
+        KEEP(*(.data.grimpalm_entry))
         *(.data .data.* .data.rel.ro .data.rel.ro.*)
         . = ALIGN(4);
         PROVIDE_HIDDEN(__init_array_start = .);

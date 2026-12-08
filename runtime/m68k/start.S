@@ -14,6 +14,9 @@ _start:
     .globl __grimpalm_header
 __grimpalm_header:
     .space GRIMPALM_HEADER_SIZE
+    .globl __grimpalm_segment_table
+__grimpalm_segment_table:
+    .space GRIMPALM_SEGMENT_TABLE_SIZE
 
 __grimpalm_entry:
     link.w %fp,#-12
@@ -41,13 +44,7 @@ __grimpalm_entry:
     move.l %a0,%a2
     move.l %a0,%d0
     beq.w .Lno_memory
-    lea (.Lmain_offset,%pc),%a0
-    move.l (%a0),%d0
-    add.l %a0,%d0
-    lea (_start,%pc),%a1
-    sub.l %a1,%d0
-    add.l (GRIMPALM_CONTEXT_CODE_BASE,%a2),%d0
-    move.l %d0,%a0
+    move.l (GRIMPALM_CONTEXT_SIZE,%a2),%a0
     jsr (%a0)
     move.l %d0,%d3
     move.l %a2,-(%sp)
@@ -77,9 +74,8 @@ __grimpalm_entry:
     unlk %fp
     rts
 
-    .even
-.Lmain_offset:
-    .long __grimpalm_main - .
+    .section .data.grimpalm_entry, "aw"
+    .long __grimpalm_main
 
     .section .text.grimpalm_start.call, "ax"
     .globl __grimpalm_m68k_call

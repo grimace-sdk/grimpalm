@@ -8,6 +8,10 @@
 #define GRIMPALM_RELOCATION_IN_CODE 0x80000000u
 #define GRIMPALM_CODE_FEATURE 0x6770
 #define GRIMPALM_FLAG_STARTUP_ALERTS 0x00000001u
+#define GRIMPALM_FLAG_SEGMENTED 0x00000002u
+#define GRIMPALM_SEGMENT_TABLE_OFFSET (GRIMPALM_HEADER_OFFSET + GRIMPALM_HEADER_SIZE)
+#define GRIMPALM_SEGMENT_TABLE_SIZE 64
+#define GRIMPALM_MAX_SEGMENTS 15
 #define GRIMPALM_STARTUP_ALERT 1002
 #define GRIMPALM_CODE_IN_PLACE 0
 #define GRIMPALM_CODE_IN_FEATURE 1
@@ -17,6 +21,7 @@
 #define GRIMPALM_CONTEXT_CALL_68K 4
 #define GRIMPALM_CONTEXT_SYSTEM_STATIC_BASE 8
 #define GRIMPALM_CONTEXT_CODE_BASE 12
+#define GRIMPALM_CONTEXT_SIZE 76
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
@@ -72,6 +77,7 @@ _Static_assert(__builtin_offsetof(grimpalm_context, call_68k) == GRIMPALM_CONTEX
 _Static_assert(__builtin_offsetof(grimpalm_context, system_static_base) == GRIMPALM_CONTEXT_SYSTEM_STATIC_BASE,
                "context layout");
 _Static_assert(__builtin_offsetof(grimpalm_context, code_base) == GRIMPALM_CONTEXT_CODE_BASE, "context layout");
+_Static_assert(sizeof(grimpalm_context) == GRIMPALM_CONTEXT_SIZE, "context size");
 
 extern grimpalm_context __grimpalm_context;
 #endif
