@@ -70,28 +70,33 @@ def build(arguments):
     if armres.code(header.creator) != arguments.creator:
         raise ValueError("%s was made for creator %s, not %s" % (
             arguments.arm, armres.code(header.creator), arguments.creator))
-    if armres.code(header.resource_type) != "ARMC" or header.first_resource_id != 1:
-        raise ValueError("the launcher loads ARMC 1, but the image is %s %d" % (
-            armres.code(header.resource_type), header.first_resource_id))
-    launcher = open(arguments.launcher, "rb").read()
+    m68k = header.byte_order == armres.BIG_ENDIAN
+    expected_type = "code" if m68k else "ARMC"
+    if armres.code(header.resource_type) != expected_type or header.first_resource_id != 1:
+        raise ValueError("the image must be in %s 1 onwards, not %s %d" % (
+            expected_type, armres.code(header.resource_type), header.first_resource_id))
     resources = [
         prc.Resource("code", 0, CODE_ZERO),
-        prc.Resource("code", 1, launcher),
         prc.Resource("data", 0, DATA_ZERO),
         prc.Resource("pref", 0, preferences(arguments.stack_size, arguments.heap_size)),
     ]
+    if not m68k:
+        resources.insert(1, prc.Resource("code", 1, open(arguments.launcher, "rb").read()))
     for index, chunk in enumerate(armres.chunks(image)):
-        resources.append(prc.Resource("ARMC", header.first_resource_id + index, chunk))
+        resources.append(prc.Resource(expected_type, header.first_resource_id + index, chunk))
     resources += [
         prc.Resource("tAIN", 1000, string_resource(arguments.name)),
         prc.Resource("tver", 1000, string_resource(arguments.version)),
         prc.Resource("tAIB", APPLICATION_ICON, icon_family(arguments.icon, LARGE_ICON_SIZE)),
         prc.Resource("tAIB", SMALL_ICON, icon_family(arguments.small_icon or arguments.icon, SMALL_ICON_SIZE)),
-        prc.Resource("Talt", ALERT_REQUIRES_ARM, alert(arguments.name, "%s needs Palm OS 5 on an ARM processor." % arguments.name)),
-        prc.Resource("Talt", ALERT_NO_MEMORY, alert(arguments.name, "There is not enough memory to start %s." % arguments.name)),
     ]
+    if not m68k:
+        resources.append(prc.Resource("Talt", ALERT_REQUIRES_ARM,
+                                      alert(arguments.name, "%s needs Palm OS 5 on an ARM processor." % arguments.name)))
+    resources.append(prc.Resource("Talt", ALERT_NO_MEMORY,
+                                  alert(arguments.name, "There is not enough memory to start %s." % arguments.name)))
     resources.append(prc.Resource("Talt", MESSAGE_ALERT, alert(arguments.name, "^1^2^3", kind=ALERT_INFORMATION)))
-    if not arguments.legacy_input_area:
+    if not arguments.legacy_input_area and not m68k:
         resources.append(prc.Resource("Smrt", 1000, struct.pack(">I", SMART_AIA_AWARE)))
     if header.flags & armres.FLAG_STARTUP_ALERTS:
         resources.append(prc.Resource("Talt", armres.STARTUP_ALERT, alert(arguments.name, "Step: ^1", kind=ALERT_INFORMATION)))
@@ -111,9 +116,9 @@ def build(arguments):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Package a grimpalm ARM image as a Palm OS application (.prc)")
+    parser = argparse.ArgumentParser(description="Package a grimpalm ARM or m68k image as a Palm OS application (.prc)")
     parser.add_argument("output")
-    parser.add_argument("--arm", required=True, help="the code image from tools/mkarm.py")
+    parser.add_argument("--arm", "--image", dest="arm", required=True, help="the code image from tools/mkarm.py")
     parser.add_argument("--name", required=True, help="the name the launcher shows")
     parser.add_argument("--creator", required=True)
     parser.add_argument("--type", default="appl")

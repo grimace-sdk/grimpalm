@@ -11,6 +11,7 @@ SHT_RELA = 4
 SHF_ALLOC = 0x2
 SHN_UNDEF = 0
 SHN_ABS = 0xFFF1
+EM_68K = 4
 EM_ARM = 40
 
 R_ARM_ABS32 = 2
@@ -22,6 +23,16 @@ RELOCATION_NAMES = {
     2: "R_ARM_ABS32", 9: "R_ARM_SBREL32", 38: "R_ARM_TARGET1", 25: "R_ARM_BASE_PREL", 26: "R_ARM_GOT_BREL",
     96: "R_ARM_GOT_PREL", 43: "R_ARM_MOVW_ABS_NC", 44: "R_ARM_MOVT_ABS", 47: "R_ARM_THM_MOVW_ABS_NC",
     48: "R_ARM_THM_MOVT_ABS",
+}
+
+R_68K_32 = 1
+M68K_ABSOLUTE_TYPES = {R_68K_32}
+M68K_PC_RELATIVE_TYPES = {4, 5, 6, 13, 14, 15}
+M68K_PC_OPERAND_TYPES = {5, 6, 14, 15}
+M68K_POSITION_INDEPENDENT_TYPES = {0} | M68K_PC_RELATIVE_TYPES
+M68K_RELOCATION_NAMES = {
+    2: "R_68K_16", 3: "R_68K_8", 7: "R_68K_GOT32", 8: "R_68K_GOT16", 9: "R_68K_GOT8", 10: "R_68K_GOT32O",
+    11: "R_68K_GOT16O", 12: "R_68K_GOT8O",
 }
 
 
@@ -54,15 +65,18 @@ class Symbol:
 
 class Elf:
     def __init__(self, data):
-        if data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
-            raise ValueError("not a 32-bit little-endian ELF")
-        machine = struct.unpack_from("<H", data, 0x12)[0]
-        if machine != EM_ARM:
-            raise ValueError("ELF machine %d is not ARM" % machine)
+        if data[:4] != b"\x7fELF" or data[4] != 1 or data[5] not in (1, 2):
+            raise ValueError("not a 32-bit ELF")
+        self.byte_order = armres.LITTLE_ENDIAN if data[5] == 1 else armres.BIG_ENDIAN
+        order = self.byte_order
+        self.machine = struct.unpack_from(order + "H", data, 0x12)[0]
+        if (self.machine, order) not in ((EM_ARM, armres.LITTLE_ENDIAN), (EM_68K, armres.BIG_ENDIAN)):
+            raise ValueError("ELF machine %d is not little-endian ARM or m68k" % self.machine)
         self.data = data
-        section_offset = struct.unpack_from("<I", data, 0x20)[0]
-        entry_size, count, names_index = struct.unpack_from("<HHH", data, 0x2E)
-        raw = [struct.unpack_from("<IIIIIIIIII", data, section_offset + entry_size * index) for index in range(count)]
+        section_offset = struct.unpack_from(order + "I", data, 0x20)[0]
+        entry_size, count, names_index = struct.unpack_from(order + "HHH", data, 0x2E)
+        raw = [struct.unpack_from(order + "IIIIIIIIII", data, section_offset + entry_size * index)
+               for index in range(count)]
         names_offset = raw[names_index][4]
         self.sections = []
         for index, header in enumerate(raw):
@@ -75,7 +89,7 @@ class Elf:
                 continue
             strings = self.sections[section.link].offset
             for position in range(section.offset, section.offset + section.size, 16):
-                name_offset, value, size, info, _, section_index = struct.unpack_from("<IIIBBH", data, position)
+                name_offset, value, size, info, _, section_index = struct.unpack_from(order + "IIIBBH", data, position)
                 self.symbols.append(Symbol(self.string_at(strings, name_offset), value, size, info, section_index))
 
     def string_at(self, table_offset, offset):
@@ -99,18 +113,27 @@ class Elf:
             return bytes(section.size)
         return self.data[section.offset:section.offset + section.size]
 
+    @property
+    def is_m68k(self):
+        return self.machine == EM_68K
+
     def relocations(self):
         for section in self.sections:
-            if section.kind == SHT_RELA:
+            if section.kind == SHT_RELA and not self.is_m68k:
                 raise ValueError("%s: RELA relocations are not supported" % section.name)
-            if section.kind != SHT_REL:
+            if section.kind not in (SHT_REL, SHT_RELA):
                 continue
             target = self.sections[section.info]
             if not target.allocated:
                 continue
-            for position in range(section.offset, section.offset + section.size, 8):
-                offset, info = struct.unpack_from("<II", self.data, position)
-                yield target, offset, info & 0xFF, info >> 8
+            if section.kind == SHT_RELA:
+                for position in range(section.offset, section.offset + section.size, 12):
+                    offset, info, addend = struct.unpack_from(self.byte_order + "IIi", self.data, position)
+                    yield target, offset, info & 0xFF, info >> 8, addend
+            else:
+                for position in range(section.offset, section.offset + section.size, 8):
+                    offset, info = struct.unpack_from(self.byte_order + "II", self.data, position)
+                    yield target, offset, info & 0xFF, info >> 8, 0
 
 
 def symbol_description(elf, symbol_index):
@@ -128,7 +151,7 @@ def link_image(elf, creator, resource_type, first_resource_id, chunk_size, flags
     data_section = elf.section(".data")
     text_section = elf.section(".text")
     if not text_section or not data_section:
-        raise ValueError("the ELF needs .text and .data, as ld/arm.ld lays them out")
+        raise ValueError("the ELF needs .text and .data, as ld/arm.ld and ld/m68k.ld lay them out")
     if text_section.address != 0:
         raise ValueError(".text is linked at 0x%x, not 0" % text_section.address)
     data_base = data_section.address
@@ -157,28 +180,48 @@ def link_image(elf, creator, resource_type, first_resource_id, chunk_size, flags
                 data.extend(bytes(end - len(data)))
             data[section.address - data_base:end] = elf.contents(section)
 
+    order = elf.byte_order
+    loader_end = elf.symbol("__grimpalm_loader_end")
+    if not loader_end:
+        raise ValueError("__grimpalm_loader_end is missing: link with ld/arm.ld or ld/m68k.ld")
+    if elf.is_m68k:
+        absolute_types, position_independent_types, names = (
+            M68K_ABSOLUTE_TYPES, M68K_POSITION_INDEPENDENT_TYPES, M68K_RELOCATION_NAMES)
+        unsupported = "can't be relocated: build with -mcmodel=medium"
+    else:
+        absolute_types, position_independent_types, names = (
+            ABSOLUTE_TYPES, POSITION_INDEPENDENT_TYPES, RELOCATION_NAMES)
+        unsupported = "is not position independent: build with -fropi -frwpi"
     relocations = []
-    for target, offset, kind, symbol_index in elf.relocations():
-        if kind in POSITION_INDEPENDENT_TYPES:
+    for target, offset, kind, symbol_index, addend in elf.relocations():
+        if elf.is_m68k and kind in M68K_PC_OPERAND_TYPES and offset < loader_end.value:
+            destination = elf.symbols[symbol_index].value + addend
+            if destination >= loader_end.value:
+                raise ValueError("the loader at 0x%x refers to %s at 0x%x, past the loader's end at 0x%x" % (
+                    offset, symbol_description(elf, symbol_index), destination, loader_end.value))
+        if kind in position_independent_types:
             continue
-        if kind == R_ARM_SBREL32:
+        if kind == R_ARM_SBREL32 and not elf.is_m68k:
             symbol = elf.symbols[symbol_index]
             if symbol.section_index not in (SHN_UNDEF, SHN_ABS) and symbol.value < data_base:
                 raise ValueError("R_ARM_SBREL32 at 0x%x refers to %s, which is not in .data or .bss" % (
                     offset, symbol_description(elf, symbol_index)))
             continue
-        if kind not in ABSOLUTE_TYPES:
-            raise ValueError("%s at 0x%x in %s, against %s, is not position independent: build with -fropi -frwpi" % (
-                RELOCATION_NAMES.get(kind, "relocation type %d" % kind), offset, target.name,
-                symbol_description(elf, symbol_index)))
+        if kind not in absolute_types:
+            raise ValueError("%s at 0x%x in %s, against %s, %s" % (
+                names.get(kind, "relocation type %d" % kind), offset, target.name,
+                symbol_description(elf, symbol_index), unsupported))
+        if elf.is_m68k and offset < loader_end.value:
+            raise ValueError("the loader has an absolute relocation at 0x%x, against %s: build it with -fpic" % (
+                offset, symbol_description(elf, symbol_index)))
         symbol = elf.symbols[symbol_index]
         if symbol.section_index in (SHN_UNDEF, SHN_ABS):
             continue
         if offset < data_base:
-            value = struct.unpack_from("<I", code, offset)[0]
+            value = struct.unpack_from(order + "I", code, offset)[0]
             relocations.append((offset | armres.RELOCATION_IN_CODE, value))
         else:
-            value = struct.unpack_from("<I", data, offset - data_base)[0]
+            value = struct.unpack_from(order + "I", data, offset - data_base)[0]
             relocations.append((offset - data_base, value))
     relocations.sort()
     for section in elf.sections:
@@ -194,15 +237,12 @@ def link_image(elf, creator, resource_type, first_resource_id, chunk_size, flags
     image.extend(bytes(-len(image) % 4))
     relocation_offset = len(image)
     for location, value in relocations:
-        image.extend(struct.pack("<II", location, value))
-    loader_end = elf.symbol("__grimpalm_loader_end")
-    if not loader_end:
-        raise ValueError("__grimpalm_loader_end is missing: link with ld/arm.ld")
+        image.extend(struct.pack(order + "II", location, value))
     if loader_end.value > chunk_size:
         raise ValueError("the loader ends at %d, past the first %d byte chunk" % (loader_end.value, chunk_size))
     chunk_count = max(1, (len(image) + chunk_size - 1) // chunk_size)
     header = armres.Header(
-        magic=armres.MAGIC, version=armres.VERSION, image_size=len(image), code_size=len(code),
+        byte_order=order, magic=armres.MAGIC, version=armres.VERSION, image_size=len(image), code_size=len(code),
         data_offset=data_offset, data_size=len(data), bss_size=bss_size, relocation_offset=relocation_offset,
         relocation_count=len(relocations), chunk_count=chunk_count, chunk_size=chunk_size,
         resource_type=struct.unpack(">I", resource_type)[0], first_resource_id=first_resource_id,
@@ -215,7 +255,7 @@ def link_image(elf, creator, resource_type, first_resource_id, chunk_size, flags
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Turn a linked ARM ELF into a grimpalm code image")
+    parser = argparse.ArgumentParser(description="Turn a linked ARM or m68k ELF into a grimpalm code image")
     parser.add_argument("elf")
     parser.add_argument("output")
     parser.add_argument("--creator", required=True, help="the application's creator code")

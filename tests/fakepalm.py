@@ -14,7 +14,7 @@ import prc
 from unicorn import (UC_ARCH_ARM, UC_ARCH_M68K, UC_HOOK_CODE, UC_HOOK_INTR, UC_MODE_ARM, UC_MODE_BIG_ENDIAN,
                      UC_PROT_ALL, UC_PROT_EXEC, UC_PROT_READ, Uc, UcError)
 from unicorn.m68k_const import (UC_CPU_M68K_M68000, UC_M68K_REG_A0, UC_M68K_REG_A7, UC_M68K_REG_D0,
-                                UC_M68K_REG_PC, UC_M68K_REG_SR)
+                                UC_M68K_REG_D2, UC_M68K_REG_PC, UC_M68K_REG_SR)
 from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
                                UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R9, UC_ARM_REG_SP, UC_CPU_ARM_926)
 
@@ -70,6 +70,8 @@ SYSTEM_USE_ONLY_TRAPS = {
 }
 ALLOWED_SYSTEM_USE_ONLY_TRAPS = {0xA011, 0xA012}
 MAXIMUM_FEATURE_CHUNK = 65536
+SELECTOR_TRAPS = {0xA3EC, 0xA470}
+LAUNCHER_INSTRUCTION_LIMIT = 100000
 MEM_ERR_INVALID_PARAM = 0x0103
 
 
@@ -166,7 +168,7 @@ class FakePalm:
         buffer = ctypes.create_string_buffer(size)
         self.buffers.append(buffer)
         self.unicorn.mem_map_ptr(address, size, protection, ctypes.addressof(buffer))
-        self.m68k.mem_map_ptr(address, size, UC_PROT_ALL, ctypes.addressof(buffer))
+        self.m68k.mem_map_ptr(address, size, protection, ctypes.addressof(buffer))
 
     def read_string(self, address):
         text = bytearray()
@@ -406,6 +408,8 @@ class FakePalm:
             if bitmap != SCREEN_BITMAP:
                 raise FakePalmError("BmpGetBits of something other than the screen bitmap")
             return FRAMEBUFFER
+        if trap == 0xA206:
+            return 0
         if trap == 0xA220:
             text, length, x, y = arguments.long(), arguments.word(), arguments.word(), arguments.word()
             self.text.append(self.read(text, length).decode("latin-1"))
@@ -604,7 +608,10 @@ class FakePalm:
         else:
             if trap in SYSTEM_USE_ONLY_TRAPS and trap not in ALLOWED_SYSTEM_USE_ONLY_TRAPS:
                 raise FakePalmError("Sys 0505 (0, %d): trap 0x%04x is for system use only" % (trap & 0xFFF, trap))
-            result = self.dispatch(trap, None, arguments)
+            selector = m68k.reg_read(UC_M68K_REG_D2) & 0xFF if trap in SELECTOR_TRAPS else None
+            result = self.dispatch(trap, selector, arguments)
+        if self.trace:
+            print("68k trap 0x%04x -> 0x%x" % (trap, result or 0))
         self.calls.append((trap, None))
         m68k.reg_write(UC_M68K_REG_D0, (result or 0) & 0xFFFFFFFF)
         m68k.reg_write(UC_M68K_REG_A0, (result or 0) & 0xFFFFFFFF)
@@ -618,8 +625,11 @@ class FakePalm:
         self.m68k.reg_write(UC_M68K_REG_A7, M68K_STACK_TOP - 16)
         self.m68k.mem_write(M68K_STACK_TOP - 16, struct.pack(">I", M68K_FINISHED))
         entry = self.resources[(b"code", 1)]
+        native_68k = (b"ARMC", 1) not in self.resources
+        live_before = dict(self.chunks)
         try:
-            self.m68k.emu_start(entry, M68K_FINISHED, count=100000)
+            self.m68k.emu_start(entry, M68K_FINISHED,
+                                count=self.instruction_limit if native_68k else LAUNCHER_INSTRUCTION_LIMIT)
         except UcError as error:
             raise FakePalmError("68k code stopped at 0x%x: %s" % (self.m68k.reg_read(UC_M68K_REG_PC), error))
         if self.m68k.reg_read(UC_M68K_REG_PC) != M68K_FINISHED:
@@ -628,6 +638,9 @@ class FakePalm:
             raise FakePalmError("the 68k stack was not balanced")
         if not self.exited:
             raise FakePalmError("the 68k code did not call SysAppExit")
+        leaked = set(self.chunks) - set(live_before)
+        if native_68k and leaked:
+            raise FakePalmError("%d chunks were not freed" % len(leaked))
         return self.m68k.reg_read(UC_M68K_REG_D0)
 
     def run(self, command=0, launch_flags=0x0E):
@@ -711,7 +724,7 @@ def read_script(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run a grimpalm .prc's ARM code against a fake Palm OS")
+    parser = argparse.ArgumentParser(description="Run a grimpalm .prc's ARM or 68k code against a fake Palm OS")
     parser.add_argument("prc")
     parser.add_argument("--command", type=int, default=0)
     parser.add_argument("--screenshot")
@@ -723,6 +736,8 @@ def main():
     parser.add_argument("--script", help="events to send instead of the default ones: nil [count], down x y, move x y, "
                                          "up x y, key chr [code [modifiers]], area open|closed, enter (the form's window), shot file.png, stop")
     parser.add_argument("--launches", type=int, default=1, help="launch this many times, keeping preferences")
+    parser.add_argument("--rom-version", type=lambda value: int(value, 0), default=ROM_VERSION,
+                        help="the ROM version FtrGet reports, such as 0x04003000 for Palm OS 4.0")
     arguments = parser.parse_args()
     events = [event(NIL_EVENT)] * 3 + [
         event(KEY_DOWN_EVENT, character=0x000C, key_code=0x0202, modifiers=0x0008),
@@ -741,7 +756,8 @@ def main():
         events = read_script(arguments.script)
     preferences = {}
     for launch in range(arguments.launches):
-        fake = FakePalm(prc.read(arguments.prc), list(events), trace=arguments.trace, input_area=arguments.input_area)
+        fake = FakePalm(prc.read(arguments.prc), list(events), trace=arguments.trace, input_area=arguments.input_area,
+                        rom_version=arguments.rom_version)
         fake.preferences = preferences
         result = fake.run(arguments.command) if arguments.native else fake.launch(arguments.command)
         print("launch %d returned %d after %d calls, %d storage writes, %d preference bytes" % (

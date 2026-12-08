@@ -3,6 +3,11 @@
 #include "grimpalm/image.h"
 
 #define LOADER __attribute__((section(".text.grimpalm_start.loader"), noinline))
+#define LOADER_TEXT(text)                                                                          \
+    ({                                                                                             \
+        static const char loader_text[] __attribute__((section(".text.grimpalm_start.text"))) = text; \
+        loader_text;                                                                               \
+    })
 #define TRAP_NUMBER_MASK 0x0FFF
 #define WANT_A0 0x10000000
 #define TRAP_MEM_CHUNK_NEW 0xA011
@@ -50,7 +55,11 @@ LOADER static uint32_t get32(const uint8_t *at) {
 }
 
 LOADER static uint32_t get_native32(const uint8_t *at) {
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return get32(at);
+#else
     return (uint32_t)at[0] | ((uint32_t)at[1] << 8) | ((uint32_t)at[2] << 16) | ((uint32_t)at[3] << 24);
+#endif
 }
 
 LOADER static uint32_t call_trap(const system_access *system, uint32_t trap, const uint8_t *arguments, uint32_t size) {
@@ -82,8 +91,8 @@ LOADER static void show_step(const system_access *system, const grimpalm_image_h
     uint8_t arguments[14];
     put16(arguments, GRIMPALM_STARTUP_ALERT);
     put32(arguments + 2, (uint32_t)step);
-    put32(arguments + 6, (uint32_t)"");
-    put32(arguments + 10, (uint32_t)"");
+    put32(arguments + 6, (uint32_t)LOADER_TEXT(""));
+    put32(arguments + 10, (uint32_t)LOADER_TEXT(""));
     call_trap(system, TRAP_FRM_CUSTOM_ALERT, arguments, 14);
 }
 
@@ -142,10 +151,14 @@ LOADER static uint32_t relocated_value(const grimpalm_image_header *header, uint
 }
 
 LOADER static void store_native32(uint8_t *at, uint32_t value) {
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    put32(at, value);
+#else
     at[0] = (uint8_t)value;
     at[1] = (uint8_t)(value >> 8);
     at[2] = (uint8_t)(value >> 16);
     at[3] = (uint8_t)(value >> 24);
+#endif
 }
 
 LOADER static void relocate_chunk(const grimpalm_image_header *header, const grimpalm_relocation *relocations,
@@ -353,21 +366,21 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
     if (header->magic != GRIMPALM_IMAGE_MAGIC || header->version != GRIMPALM_IMAGE_VERSION) {
         return 0;
     }
-    show_step(&system, header, "loader started");
+    show_step(&system, header, LOADER_TEXT("loader started"));
     uint16_t owner = find_owner(launch);
     uint32_t block_size = header->data_size + header->bss_size;
     uint8_t *allocation = allocate(&system, block_size + DATA_ALIGNMENT, owner);
     if (!allocation) {
         return 0;
     }
-    show_step(&system, header, "globals allocated");
+    show_step(&system, header, LOADER_TEXT("globals allocated"));
     uint8_t *block = (uint8_t *)(((uint32_t)allocation + DATA_ALIGNMENT - 1) & ~(uint32_t)(DATA_ALIGNMENT - 1));
     uint16_t code_location = GRIMPALM_CODE_IN_PLACE;
     if (header->chunk_count > 1 || has_code_relocations(header, code_base)) {
         uint8_t *gathered = gather_into_feature(&system, header, block, owner);
         code_location = GRIMPALM_CODE_IN_FEATURE;
         if (!gathered) {
-            show_step(&system, header, "feature memory refused");
+            show_step(&system, header, LOADER_TEXT("feature memory refused"));
             gathered = gather_into_heap(&system, header, block, owner);
             code_location = GRIMPALM_CODE_IN_HEAP;
         }
@@ -377,7 +390,7 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
         }
         code_base = gathered;
         header = (const grimpalm_image_header *)(code_base + GRIMPALM_HEADER_OFFSET);
-        show_step(&system, header, "chunks gathered");
+        show_step(&system, header, LOADER_TEXT("chunks gathered"));
     }
     move_memory(&system, block, code_base + header->data_offset, header->data_size);
     clear_memory(&system, block + header->data_size, header->bss_size);
@@ -386,7 +399,7 @@ LOADER void *__grimpalm_load(const void *emulation_state, const uint8_t *launch,
         free_code(&system, code_location, code_base, header->creator);
         return 0;
     }
-    show_step(&system, header, "relocated");
+    show_step(&system, header, LOADER_TEXT("relocated"));
     grimpalm_context *context = (grimpalm_context *)block;
     context->emulation_state = emulation_state;
     context->call_68k = call_68k;

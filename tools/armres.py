@@ -5,8 +5,10 @@ import sys
 MAGIC = 0x6C615047
 VERSION = 1
 HEADER_OFFSET = 4
-HEADER_FORMAT = "<16I"
-HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
+HEADER_FIELDS_FORMAT = "16I"
+HEADER_SIZE = struct.calcsize("<" + HEADER_FIELDS_FORMAT)
+LITTLE_ENDIAN = "<"
+BIG_ENDIAN = ">"
 RELOCATION_IN_CODE = 0x80000000
 DEFAULT_CHUNK_SIZE = 64000
 MAXIMUM_CHUNK_SIZE = 65000
@@ -21,20 +23,24 @@ STARTUP_ALERT = 1002
 
 
 class Header:
-    def __init__(self, **fields):
+    def __init__(self, byte_order=LITTLE_ENDIAN, **fields):
+        self.byte_order = byte_order
         for name in FIELDS:
             setattr(self, name, fields[name])
 
     def pack(self):
-        return struct.pack(HEADER_FORMAT, *(getattr(self, name) for name in FIELDS))
+        return struct.pack(self.byte_order + HEADER_FIELDS_FORMAT, *(getattr(self, name) for name in FIELDS))
 
     @classmethod
     def unpack(cls, image):
         if len(image) < HEADER_OFFSET + HEADER_SIZE:
             raise ValueError("%d bytes is too short for a grimpalm image" % len(image))
-        values = struct.unpack_from(HEADER_FORMAT, image, HEADER_OFFSET)
-        header = cls(**dict(zip(FIELDS, values)))
-        if header.magic != MAGIC:
+        for byte_order in (LITTLE_ENDIAN, BIG_ENDIAN):
+            values = struct.unpack_from(byte_order + HEADER_FIELDS_FORMAT, image, HEADER_OFFSET)
+            header = cls(byte_order, **dict(zip(FIELDS, values)))
+            if header.magic == MAGIC:
+                break
+        else:
             raise ValueError("no grimpalm image header")
         if header.version != VERSION:
             raise ValueError("image format %d, not %d" % (header.version, VERSION))
@@ -47,7 +53,7 @@ def code(value):
 
 def relocations(image, header):
     for index in range(header.relocation_count):
-        yield struct.unpack_from("<II", image, header.relocation_offset + index * 8)
+        yield struct.unpack_from(header.byte_order + "II", image, header.relocation_offset + index * 8)
 
 
 def check(image):
@@ -94,9 +100,9 @@ def load(image, code_base, data_base):
         else:
             value = code_base + value
         if location & RELOCATION_IN_CODE:
-            struct.pack_into("<I", code, location & ~RELOCATION_IN_CODE, value & 0xFFFFFFFF)
+            struct.pack_into(header.byte_order + "I", code, location & ~RELOCATION_IN_CODE, value & 0xFFFFFFFF)
         else:
-            struct.pack_into("<I", data, location, value & 0xFFFFFFFF)
+            struct.pack_into(header.byte_order + "I", data, location, value & 0xFFFFFFFF)
     return bytes(code), bytes(data)
 
 
@@ -120,7 +126,7 @@ def describe(image):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check a grimpalm ARM code image")
+    parser = argparse.ArgumentParser(description="Check a grimpalm code image")
     parser.add_argument("image")
     parser.add_argument("--relocations", action="store_true", help="list the relocations")
     arguments = parser.parse_args()

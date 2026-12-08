@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.20)
 project(grimpalm_examples C)
 include(Grimpalm)
 
+grimpalm_add_executable(hello hello/main.c NAME "Hello" CREATOR GPhl VERSION 0.1)
+
+if(NOT GRIMPALM_ARCH STREQUAL "arm")
+    return()
+endif()
+
 grimpalm_add_executable(fullscreen fullscreen/main.c NAME "Fullscreen" CREATOR GPfs VERSION 0.1)
 
 grimpalm_add_executable(chunked fullscreen/main.c NAME "Chunked" CREATOR GPch VERSION 0.1 CHUNK_SIZE 4096)

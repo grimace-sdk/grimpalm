@@ -74,6 +74,57 @@ RUNTIME_SOURCES = (
 )
 
 
+def find_m68k_llvm():
+    candidates = [os.environ.get("GRIMPALM_M68K_LLVM_ROOT"), os.path.expanduser("~/Development/misc/llvm-m68k")]
+    for candidate in candidates:
+        clang = candidate and os.path.join(candidate, "bin", "clang")
+        if clang and os.path.exists(clang) and shutil.which("m68k-elf-ld"):
+            result = subprocess.run([clang, "-print-targets"], capture_output=True, text=True)
+            if "m68k" in result.stdout:
+                return os.path.join(candidate, "bin")
+    return None
+
+
+M68K_LLVM = find_m68k_llvm()
+M68K_C_FLAGS = ["--target=m68k-unknown-none-elf", "-mcpu=68000", "-ffixed-a5", "-mcmodel=medium", "-fno-pic",
+                "-fno-vectorize", "-fno-slp-vectorize", "-ffreestanding", "-nostdlibinc", "-ffunction-sections",
+                "-fdata-sections", "-Os", "-fno-builtin", "-w", "-I", os.path.join(ROOT, "include")]
+M68K_ASM_FLAGS = ["--target=m68k-elf", "-fno-integrated-as", "-Wa,-m68000", "-I", os.path.join(ROOT, "include")]
+M68K_LOADER_FLAGS = ["-fpic", "-mcmodel=small"]
+M68K_RUNTIME_SOURCES = (
+    glob.glob(os.path.join(ROOT, "runtime", "*.c")) + glob.glob(os.path.join(ROOT, "runtime", "m68k", "*.S"))
+    + glob.glob(os.path.join(ROOT, "runtime", "palm", "*.c")) + glob.glob(os.path.join(ROOT, "runtime", "libc", "*.c"))
+    + glob.glob(os.path.join(ROOT, "runtime", "compiler-rt", "*.c"))
+    + glob.glob(os.path.join(ROOT, "runtime", "compiler-rt", "m68k", "*.S"))
+)
+M68K_RUNTIME_SOURCES = [source for source in M68K_RUNTIME_SOURCES if not os.path.basename(source).startswith("launcher")]
+
+
+def compile_m68k_sources(directory, sources, loader_flags=M68K_LOADER_FLAGS):
+    objects = []
+    for index, source in enumerate(sources):
+        output = os.path.join(directory, "%03d-%s.o" % (index, os.path.basename(source)))
+        if source.endswith(".S"):
+            flags = M68K_ASM_FLAGS
+        elif os.path.basename(source) == "loader.c":
+            flags = M68K_C_FLAGS + list(loader_flags)
+        else:
+            flags = M68K_C_FLAGS
+        subprocess.run([os.path.join(M68K_LLVM, "clang")] + flags + ["-c", source, "-o", output], check=True)
+        objects.append(output)
+    return objects
+
+
+def link_m68k(directory, objects, name, code_base=0, data_base=0x40000000):
+    output = os.path.join(directory, name)
+    command = ["m68k-elf-ld", "-q", "--gc-sections", "-z", "noexecstack", "--no-warn-rwx-segments",
+               "--defsym=GRIMPALM_DATA_BASE=0x%x" % data_base]
+    if code_base:
+        command.append("--defsym=GRIMPALM_CODE_BASE=0x%x" % code_base)
+    subprocess.run(command + ["-T", os.path.join(ROOT, "ld", "m68k.ld")] + objects + ["-o", output], check=True)
+    return output
+
+
 def compile_sources(directory, sources, extra_flags=(), position_flags=("-fropi", "-frwpi")):
     objects = []
     for index, source in enumerate(sources):
@@ -401,6 +452,106 @@ class FakePalmTests(unittest.TestCase):
         self.assertEqual(fake.run(0), 117)
         self.assertEqual(fake.storage_writes - writes, writes)
         self.assertGreater(into_data, 0)
+
+
+@unittest.skipUnless(M68K_LLVM, "needs a clang with the M68k target and m68k-elf-ld")
+class M68kImageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.mkdtemp(prefix="grimpalm-m68k-")
+        sources = M68K_RUNTIME_SOURCES + [os.path.join(ROOT, "tests", "relocations", "program.c")]
+        cls.objects = compile_m68k_sources(cls.directory, sources)
+        cls.elf = link_m68k(cls.directory, cls.objects, "program.elf")
+        cls.image = cls.make_image(64000)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.directory)
+
+    @classmethod
+    def make_image(cls, chunk_size):
+        return mkarm.link_image(mkarm.Elf(read_bytes(cls.elf)), b"Test", b"code", 1, chunk_size)
+
+    def package(self, chunk_size):
+        path = os.path.join(self.directory, "program-%d.img" % chunk_size)
+        output = os.path.join(self.directory, "program-%d.prc" % chunk_size)
+        write_bytes(path, self.make_image(chunk_size))
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkprc.py"), output, "--image", path,
+                        "--name", "Program", "--creator", "Test"], check=True, capture_output=True)
+        return prc.read(output)
+
+    def test_image_checks(self):
+        header, problems = armres.check(self.image)
+        self.assertEqual(problems, [])
+        self.assertEqual(header.byte_order, armres.BIG_ENDIAN)
+        self.assertEqual(armres.code(header.resource_type), "code")
+        self.assertEqual(self.image[:2], b"\x60\x00")
+
+    def test_relocated_image_matches_a_link_at_other_bases(self):
+        code_base = 0x00123400
+        data_base = 0x00987650
+        moved = link_m68k(self.directory, self.objects, "moved.elf", code_base=code_base, data_base=data_base)
+        elf = mkarm.Elf(read_bytes(moved))
+        expected_code = elf.contents(elf.section(".text"))
+        expected_data = elf.contents(elf.section(".data")) + bytes(elf.section(".bss").size)
+        code, data = armres.load(self.image, code_base, data_base)
+        header_end = armres.HEADER_OFFSET + armres.HEADER_SIZE
+        self.assertEqual(code[:armres.HEADER_OFFSET], expected_code[:armres.HEADER_OFFSET])
+        self.assertEqual(code[header_end:], expected_code[header_end:])
+        self.assertEqual(data, expected_data)
+
+    def test_loader_comes_first(self):
+        elf = mkarm.Elf(read_bytes(self.elf))
+        loader_end = elf.symbol("__grimpalm_loader_end").value
+        for name in ("_start", "__grimpalm_load", "__grimpalm_unload", "__grimpalm_m68k_call", "__grimpalm_call_68k",
+                     "__mulsi3"):
+            self.assertLess(elf.symbol(name).value, loader_end, name)
+        self.assertLess(loader_end, 8192)
+
+    def test_loader_without_fpic_is_rejected(self):
+        directory = tempfile.mkdtemp(prefix="grimpalm-nopic-", dir=self.directory)
+        loader = [source for source in M68K_RUNTIME_SOURCES if os.path.basename(source) == "loader.c"]
+        objects = compile_m68k_sources(directory, loader, loader_flags=[])
+        others = [path for path in self.objects if not path.endswith("-loader.c.o")]
+        elf = link_m68k(directory, others + objects, "nopic.elf")
+        with self.assertRaisesRegex(ValueError, "build it with -fpic"):
+            mkarm.link_image(mkarm.Elf(read_bytes(elf)), b"Test", b"code", 1, 64000)
+
+    def test_prc(self):
+        database = self.package(64000)
+        self.assertEqual(database.resource("code", 1).data, self.image)
+        self.assertIsNone(database.resource("ARMC", 1))
+        self.assertIsNone(database.resource("Talt", 1000))
+        self.assertIsNone(database.resource("Smrt", 1000))
+        self.assertIsNotNone(database.resource("Talt", 1001))
+
+    @unittest.skipUnless(fakepalm, "needs the unicorn module")
+    def test_runs_on_palm_os_4(self):
+        for chunk_size in (64000, 8192):
+            database = self.package(chunk_size)
+            for command, expected in ((0, 117), (1, 0)):
+                fake = fakepalm.FakePalm(database, rom_version=0x04003000, input_area="none")
+                self.assertEqual(fake.launch(command), expected)
+                self.assertFalse(fake.features)
+                self.assertEqual(fake.alerts, [])
+
+    @unittest.skipUnless(fakepalm, "needs the unicorn module")
+    def test_falls_back_to_the_heap(self):
+        database = self.package(8192)
+        fake = fakepalm.FakePalm(database, rom_version=0x04003000, input_area="none")
+        original = fakepalm.MAXIMUM_FEATURE_CHUNK
+        fakepalm.MAXIMUM_FEATURE_CHUNK = 4096
+        try:
+            self.assertEqual(fake.launch(0), 117)
+        finally:
+            fakepalm.MAXIMUM_FEATURE_CHUNK = original
+        self.assertEqual(fake.feature_allocations, 0)
+
+    @unittest.skipUnless(fakepalm, "needs the unicorn module")
+    def test_reports_a_failed_load(self):
+        fake = fakepalm.FakePalm(self.package(64000), rom_version=0x04003000, heap_limit=64, input_area="none")
+        self.assertEqual(fake.launch(0), 0xFFFFFFFF)
+        self.assertEqual(fake.alerts, [1001])
 
 
 if __name__ == "__main__":
