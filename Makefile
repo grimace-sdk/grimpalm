@@ -25,6 +25,7 @@ check-tools:
 check-check-examples-m68k:
 	if [ -z "$(M68K_LLVM_ROOT)" ]; then echo "GRIMPALM_M68K_LLVM_ROOT is not set: not building the m68k examples"; else \
 		$(MAKE) examples-m68k && \
+		$(PYTHON) tools/check68000.py build/examples-$(M68K_DEVICE)/*.elf && \
 		for prc in build/examples-$(M68K_DEVICE)/*.prc; do $(PYTHON) tools/prc.py check $$prc || exit 1; done && \
 		if $(PYTHON) -c "import unicorn" 2>/dev/null; then \
 			for prc in build/examples-$(M68K_DEVICE)/*.prc; do \
@@ -49,6 +50,7 @@ check-examples: examples
 check-examples-m68k:
 	if [ -z "$(M68K_LLVM_ROOT)" ]; then echo "GRIMPALM_M68K_LLVM_ROOT is not set: not building the m68k examples"; else \
 		$(MAKE) examples-m68k && \
+		$(PYTHON) tools/check68000.py build/examples-$(M68K_DEVICE)/*.elf && \
 		for prc in build/examples-$(M68K_DEVICE)/*.prc; do $(PYTHON) tools/prc.py check $$prc || exit 1; done && \
 		if $(PYTHON) -c "import unicorn" 2>/dev/null; then \
 			for prc in build/examples-$(M68K_DEVICE)/*.prc; do \

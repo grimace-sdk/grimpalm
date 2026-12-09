@@ -11,8 +11,8 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import armres
 import prc
 
-from unicorn import (UC_ARCH_ARM, UC_ARCH_M68K, UC_HOOK_CODE, UC_HOOK_INTR, UC_MODE_ARM, UC_MODE_BIG_ENDIAN,
-                     UC_PROT_ALL, UC_PROT_EXEC, UC_PROT_READ, Uc, UcError)
+from unicorn import (UC_ARCH_ARM, UC_ARCH_M68K, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE,
+                     UC_MODE_ARM, UC_MODE_BIG_ENDIAN, UC_PROT_ALL, UC_PROT_EXEC, UC_PROT_READ, Uc, UcError)
 from unicorn.m68k_const import (UC_CPU_M68K_M68000, UC_M68K_REG_A0, UC_M68K_REG_A7, UC_M68K_REG_D0,
                                 UC_M68K_REG_D2, UC_M68K_REG_PC, UC_M68K_REG_SR)
 from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
@@ -620,6 +620,14 @@ class FakePalm:
         m68k.reg_write(UC_M68K_REG_A0, (result or 0) & 0xFFFFFFFF)
         m68k.reg_write(UC_M68K_REG_PC, pc + 4)
 
+    def check_alignment(self):
+        def on_access(cpu, access, address, size, value, user_data):
+            if size > 1 and address & 1:
+                self.misaligned = (cpu.reg_read(UC_M68K_REG_PC), address, size)
+                cpu.emu_stop()
+        self.misaligned = None
+        self.m68k.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, on_access)
+
     def launch(self, command=0, launch_flags=0x0E):
         self.unicorn.mem_write(APP_INFO, struct.pack(">hIHIIIIIH", command, 0, launch_flags, 0, 0, 0, 0, 0, APP_OWNER))
         self.exited = False
@@ -635,6 +643,10 @@ class FakePalm:
                                 count=self.instruction_limit if native_68k else LAUNCHER_INSTRUCTION_LIMIT)
         except UcError as error:
             raise FakePalmError("68k code stopped at 0x%x: %s" % (self.m68k.reg_read(UC_M68K_REG_PC), error))
+        if getattr(self, "misaligned", None):
+            pc, address, size = self.misaligned
+            raise FakePalmError("68k code at 0x%x made a %d-byte access at odd address 0x%x, an address error on "
+                                "the 68000" % (pc, size, address))
         if self.m68k.reg_read(UC_M68K_REG_PC) != M68K_FINISHED:
             raise FakePalmError("the 68k code did not return")
         if self.m68k.reg_read(UC_M68K_REG_A7) != M68K_STACK_TOP - 12:
@@ -739,6 +751,8 @@ def main():
     parser.add_argument("--script", help="events to send instead of the default ones: nil [count], down x y, move x y, "
                                          "up x y, key chr [code [modifiers]], area open|closed, enter (the form's window), shot file.png, stop")
     parser.add_argument("--launches", type=int, default=1, help="launch this many times, keeping preferences")
+    parser.add_argument("--check-alignment", action="store_true",
+                        help="fail on a 68k word or long access at an odd address, as the 68000 does (slow)")
     parser.add_argument("--rom-version", type=lambda value: int(value, 0), default=ROM_VERSION,
                         help="the ROM version FtrGet reports, such as 0x04003000 for Palm OS 4.0")
     arguments = parser.parse_args()
@@ -762,6 +776,8 @@ def main():
         fake = FakePalm(prc.read(arguments.prc), list(events), trace=arguments.trace, input_area=arguments.input_area,
                         rom_version=arguments.rom_version)
         fake.preferences = preferences
+        if arguments.check_alignment:
+            fake.check_alignment()
         result = fake.run(arguments.command) if arguments.native else fake.launch(arguments.command)
         print("launch %d returned %d after %d calls, %d storage writes, %d preference bytes" % (
             launch + 1, result, len(fake.calls), fake.storage_writes,
