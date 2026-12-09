@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifndef __m68k__
 void *memcpy(void *destination, const void *source, size_t size) {
     uint8_t *to = destination;
     const uint8_t *from = source;
@@ -28,6 +29,7 @@ void *memcpy(void *destination, const void *source, size_t size) {
     }
     return destination;
 }
+#endif
 
 void *memmove(void *destination, const void *source, size_t size) {
     uint8_t *to = destination;

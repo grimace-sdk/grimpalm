@@ -17,7 +17,7 @@ A CMake toolchain for Palm OS programs. It builds ARM-native Palm OS 5 applicati
 Any LLVM with the ARM backend and lld: Homebrew's (`brew install llvm lld cmake`), Ubuntu's, or Grimace's llvm-builds. The target is plain `armv4t-none-eabi` or `armv5te-none-eabi`, so no patches are needed. Homebrew's LLVM 23 and llvm-builds' LLVM 24 both build the examples.
 
 - The toolchain uses, in order: `GRIMPALM_LLVM_ROOT` (a CMake setting or environment variable), `llvm` in this folder (a link to an LLVM install), Homebrew's LLVM, then the `clang` on `PATH`.
-- For `m68k`, `GRIMPALM_LLVM_ROOT` must be an LLVM built with `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=M68k` and the fixes in the `m68k-palm` branch of llvm-wince-arm (stores to globals at an offset, `clr` with PC-relative destinations, variable indexes into stack objects, and `-mcmodel` for m68k). Linking and assembly use GNU binutils (`brew install m68k-elf-binutils`), since lld has no m68k support and LLVM's m68k assembler is missing common forms.
+- For `m68k`, `GRIMPALM_LLVM_ROOT` must be an LLVM built with `-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=M68k` and the fixes in the `m68k-palm` branch of llvm-wince-arm (stores to globals at an offset, `clr` with PC-relative destinations, variable indexes into stack objects, and `-mcmodel` for m68k; and for speed, `mulu.w` for multiplies that fit, `addq` and `subq`, and copies into address registers without saving the condition codes). Linking and assembly use GNU binutils (`brew install m68k-elf-binutils`), since lld has no m68k support and LLVM's m68k assembler is missing common forms.
 - C is compiled with `-fropi -frwpi` (below). Assembly isn't: an assertions-enabled clang asserts in its integrated assembler (`cc1as_main.cpp`, "Invalid PIC model") when given `-fropi` for a `.S` file, and the flags don't change hand-written assembly anyway.
 
 ## Usage
@@ -52,7 +52,7 @@ UInt32 PilotMain(UInt16 command, MemPtr commandParameters, UInt16 launchFlags) {
 
 ### Functions
 
-`grimpalm_add_executable(target [EXCLUDE_FROM_ALL] NAME name CREATOR code [TYPE type] [VERSION text] [DATABASE_NAME name] [OUTPUT file.prc] [ICON png] [SMALL_ICON png] [CHUNK_SIZE bytes] [RESOURCES type id file ...] sources...)`
+`grimpalm_add_executable(target [EXCLUDE_FROM_ALL] NAME name CREATOR code [TYPE type] [VERSION text] [DATABASE_NAME name] [OUTPUT file.prc] [ICON png] [SMALL_ICON png] [CHUNK_SIZE bytes] [STACK_SIZE bytes] [RESOURCES type id file ...] sources...)`
 
 | Option | |
 | --- | --- |
@@ -60,6 +60,7 @@ UInt32 PilotMain(UInt16 command, MemPtr commandParameters, UInt16 launchFlags) {
 | `CREATOR` | the four character creator code. Register real ones with the creator ID database; all lower case ones are Palm's |
 | `ICON`, `SMALL_ICON` | PNGs (8-bit, any colour type) for the launcher's icon and list icon. Each becomes a bitmap family: 1-bit and 16-bit at low density and 16-bit at double density, 32x22 and 64x44, 15x9 and 30x18. Without them the icon is a plain gradient |
 | `CHUNK_SIZE` | the largest `ARMC` resource, 64000 bytes by default. HotSync won't install resources over 64 KB |
+| `STACK_SIZE` | the stack Palm OS gives the application, 4096 bytes by default. On 68k it comes from the dynamic heap |
 | `STARTUP_ALERTS` | show an alert at each step of starting up, to find where a launch fails |
 | `RESET_LAUNCH` | also run `PilotMain` for `sysAppLaunchCmdSystemReset`, with `runtime/m68k/launcher_reset.s`. `PilotMain` must then check the launch code, as it runs at every reset without a form |
 | `TYPE panl` | a preference panel. It gets `runtime/m68k/launcher_panel.s`, which runs `PilotMain` for a normal launch, `sysAppLaunchCmdPanelCalledFromApp` (how Preferences opens panels on Palm OS 5) and `sysAppLaunchCmdSystemReset` |
@@ -196,6 +197,7 @@ Not yet tried on hardware: PalmSource's Pen Input Manager path (Palm OS Garnet d
 - `runtime/m68k/start.S` is at the start of `code` 1: it calls `SysAppStartup`, and for a normal launch runs `runtime/loader.c` in place, built with `-fpic` so it uses only PC-relative addresses. The loader puts each segment in its own feature memory chunk (or all of them in the dynamic heap if feature memory is refused), relocates them through a 2 KB window with `DmWrite`, reading the relocations from their resource in place, and puts the data and bss in the dynamic heap. Other launch codes return 0. The start code calls `__grimpalm_main` through a relocated pointer after the runtime context, so it can be in any segment.
 - `ld/m68k.ld` keeps the start code, the loader, its strings and `__mulsi3` together at the start of `code` 1.
 - `grimpalm_screen` assumes low density and big-endian RGB565 before Palm OS 5, without the high-density calls.
+- The 68000 has only 16 x 16 bit multiplies and no floating point, so `runtime/compiler-rt/m68k` replaces some of compiler-rt for it: `__mulsi3` (one `mulu.w` when both operands fit 16 bits), `__muldi3` and `memcpy` in assembly; `__mulsf3` and `__divsf3` in C around assembly kernels for the significands; and `__addsf3` in assembly for normal operands, falling back to compiler-rt's for zeros, subnormals, infinities and NaNs. `tests/test_tools.py` checks them against Python and the float ones against compiler-rt, bit for bit.
 - `__grimpalm_call_68k` copies the arguments onto the stack and runs a three-instruction `trap #15` stub built on the stack, so every function in `runtime/palm` works unchanged. Pointers come back in `A0`, in Palm's convention and LLVM's.
 - ARM only: preference panels, `RESET_LAUNCH`, and `runtime/palm/sound.c` (sound streams are Palm OS 5). The high-density and Pen Input Manager functions need a system that has them.
 

@@ -4,7 +4,7 @@ set(GRIMPALM_DATA_BASE 0x40000000)
 
 function(grimpalm_add_executable target)
     cmake_parse_arguments(PARSE_ARGV 1 APP
-        "EXCLUDE_FROM_ALL;STARTUP_ALERTS;LEGACY_INPUT_AREA;RESET_LAUNCH" "NAME;CREATOR;TYPE;VERSION;DATABASE_NAME;OUTPUT;ICON;SMALL_ICON;CHUNK_SIZE" "RESOURCES"
+        "EXCLUDE_FROM_ALL;STARTUP_ALERTS;LEGACY_INPUT_AREA;RESET_LAUNCH" "NAME;CREATOR;TYPE;VERSION;DATABASE_NAME;OUTPUT;ICON;SMALL_ICON;CHUNK_SIZE;STACK_SIZE" "RESOURCES"
     )
     if(NOT APP_CREATOR)
         message(FATAL_ERROR "grimpalm_add_executable(${target}) needs a CREATOR code")
@@ -76,6 +76,9 @@ function(grimpalm_add_executable target)
     endif()
     if(APP_DATABASE_NAME)
         list(APPEND prc_options "--database-name=${APP_DATABASE_NAME}")
+    endif()
+    if(APP_STACK_SIZE)
+        list(APPEND prc_options "--stack-size=${APP_STACK_SIZE}")
     endif()
     list(LENGTH APP_RESOURCES resource_count)
     math(EXPR remainder "${resource_count} % 3")

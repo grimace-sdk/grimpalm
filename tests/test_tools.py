@@ -96,8 +96,14 @@ M68K_RUNTIME_SOURCES = (
     + glob.glob(os.path.join(ROOT, "runtime", "palm", "*.c")) + glob.glob(os.path.join(ROOT, "runtime", "libc", "*.c"))
     + glob.glob(os.path.join(ROOT, "runtime", "compiler-rt", "*.c"))
     + glob.glob(os.path.join(ROOT, "runtime", "compiler-rt", "m68k", "*.S"))
+    + glob.glob(os.path.join(ROOT, "runtime", "compiler-rt", "m68k", "*.c"))
 )
-M68K_RUNTIME_SOURCES = [source for source in M68K_RUNTIME_SOURCES if not os.path.basename(source).startswith("launcher")]
+M68K_REPLACEMENTS = (glob.glob(os.path.join(ROOT, "runtime", "compiler-rt", "m68k", "*.S"))
+                     + glob.glob(os.path.join(ROOT, "runtime", "compiler-rt", "m68k", "*.c")))
+M68K_REPLACED = {os.path.join(ROOT, "runtime", "compiler-rt", os.path.splitext(os.path.basename(source))[0] + ".c")
+                 for source in M68K_REPLACEMENTS}
+M68K_RUNTIME_SOURCES = [source for source in M68K_RUNTIME_SOURCES if not os.path.basename(source).startswith("launcher")
+                        and source not in M68K_REPLACED]
 
 
 def compile_m68k_sources(directory, sources, loader_flags=M68K_LOADER_FLAGS):
@@ -564,6 +570,149 @@ class M68kImageTests(unittest.TestCase):
         fake = fakepalm.FakePalm(self.package(64000), rom_version=0x04003000, heap_limit=64, input_area="none")
         self.assertEqual(fake.launch(0), 0xFFFFFFFF)
         self.assertEqual(fake.alerts, [1001])
+
+
+@unittest.skipUnless(M68K_LLVM and fakepalm, "needs a clang with the M68k target, m68k-elf-ld and the unicorn module")
+class M68kArithmeticTests(unittest.TestCase):
+    stop = 0x00F000
+    stack_top = 0x080000
+
+    @classmethod
+    def setUpClass(cls):
+        from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN
+        cls.directory = tempfile.mkdtemp(prefix="grimpalm-arith-")
+        objects = compile_m68k_sources(cls.directory, sorted(M68K_REPLACEMENTS)
+                                       + [os.path.join(ROOT, "runtime", "m68k", "memcpy.S"),
+                                          os.path.join(ROOT, "runtime", "compiler-rt", "fp_mode.c"),
+                                          os.path.join(ROOT, "runtime", "compiler-rt", "subsf3.c")])
+        reference_directory = os.path.join(cls.directory, "reference")
+        os.makedirs(reference_directory)
+        references = compile_m68k_sources(reference_directory,
+                                          [os.path.join(ROOT, "runtime", "compiler-rt", name + ".c")
+                                           for name in ("mulsf3", "divsf3", "addsf3", "subsf3")])
+        for reference in references:
+            subprocess.run(["m68k-elf-objcopy", "--redefine-sym", "__mulsf3=reference_mulsf3",
+                            "--redefine-sym", "__divsf3=reference_divsf3", "--redefine-sym", "__addsf3=reference_addsf3",
+                            "--redefine-sym", "__subsf3=reference_subsf3", reference], check=True)
+        objects += references
+        elf_path = os.path.join(cls.directory, "arithmetic.elf")
+        subprocess.run(["m68k-elf-ld", "-Ttext=0x1000", "-e", "0", "-z", "noexecstack"] + objects + ["-o", elf_path],
+                       check=True, capture_output=True)
+        elf = mkarm.Elf(read_bytes(elf_path))
+        cls.functions = {symbol.name: symbol.value for symbol in elf.symbols
+                         if symbol.name.startswith(("__", "reference_")) or symbol.name == "memcpy"}
+        cls.cpu = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
+        cls.cpu.ctl_set_cpu_model(fakepalm.UC_CPU_M68K_M68000)
+        cls.cpu.mem_map(0, 0x100000)
+        for section in elf.sections:
+            if section.allocated and section.kind == 1:
+                cls.cpu.mem_write(section.address, elf.contents(section))
+        cls.cpu.mem_write(cls.stop, bytes.fromhex("4e71"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.directory)
+
+    def call(self, name, *words):
+        from unicorn.m68k_const import UC_M68K_REG_A7, UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2
+        stack = self.stack_top - 4 - 4 * len(words)
+        self.cpu.mem_write(stack, struct.pack(">I", self.stop) + b"".join(struct.pack(">I", word) for word in words))
+        self.cpu.reg_write(UC_M68K_REG_A7, stack)
+        self.cpu.reg_write(UC_M68K_REG_D2, 0x12345678)
+        self.cpu.emu_start(self.functions[name], self.stop, count=100000)
+        self.assertEqual(self.cpu.reg_read(UC_M68K_REG_A7), stack + 4)
+        self.assertEqual(self.cpu.reg_read(UC_M68K_REG_D2), 0x12345678)
+        return self.cpu.reg_read(UC_M68K_REG_D0), self.cpu.reg_read(UC_M68K_REG_D1)
+
+    def values(self, bits, count):
+        import random
+        generator = random.Random(bits)
+        edges = [0, 1, 2, 0xFFFF, 0x10000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x12345678]
+        if bits == 64:
+            edges += [0xFFFFFFFFFFFFFFFF, 0x100000000, 0xFFFFFFFF00000000, 0x123456789ABCDEF0]
+        values = edges + [generator.getrandbits(bits) for _ in range(count)]
+        values += [generator.getrandbits(16) for _ in range(count // 4)]
+        return values
+
+    def test_mulsi3(self):
+        values = self.values(32, 300)
+        for left in values[::3]:
+            for right in values[::5]:
+                product, _ = self.call("__mulsi3", left, right)
+                self.assertEqual(product, (left * right) & 0xFFFFFFFF, "%x * %x" % (left, right))
+
+    def test_muldi3(self):
+        values = self.values(64, 300)
+        for left in values[::3]:
+            for right in values[::5]:
+                high, low = self.call("__muldi3", left >> 32, left & 0xFFFFFFFF, right >> 32, right & 0xFFFFFFFF)
+                self.assertEqual((high << 32) | low, (left * right) & 0xFFFFFFFFFFFFFFFF, "%x * %x" % (left, right))
+
+    def float_values(self, count):
+        import random
+        generator = random.Random(count)
+        edges = [0x00000000, 0x80000000, 0x7F800000, 0xFF800000, 0x7FC00000, 0x7F800001, 0xFFBFFFFF, 0x00000001,
+                 0x807FFFFF, 0x00800000, 0x3F800000, 0x3F800001, 0x3FFFFFFF, 0x7F7FFFFF, 0x00400000, 0x34000000,
+                 0x5F000000, 0x1F800000, 0x3EAAAAAB]
+        values = edges + [generator.getrandbits(32) for _ in range(count)]
+        values += [generator.getrandbits(23) | (generator.randrange(100, 155) << 23) for _ in range(count)]
+        values += [generator.getrandbits(23) | (generator.randrange(0, 8) << 23) for _ in range(count // 2)]
+        return values
+
+    def compare(self, name, pairs=None):
+        values = self.float_values(240)
+        if pairs is None:
+            pairs = [(left, right) for left in values[::2] for right in values[::3]]
+        for left, right in pairs:
+            ours, _ = self.call("__" + name, left, right)
+            theirs, _ = self.call("reference_" + name, left, right)
+            self.assertEqual(ours, theirs, "%s(%08x, %08x)" % (name, left, right))
+
+    def close_pairs(self, count):
+        import random
+        generator = random.Random(count)
+        pairs = []
+        for _ in range(count):
+            left = generator.getrandbits(32)
+            difference = generator.choice((0, 1, 2, 3, 7, 1 << 20, 1 << 23, 1 << 24, 25 << 23, 27 << 23))
+            right = (left + generator.choice((-1, 1)) * generator.randrange(0, difference + 1)) & 0xFFFFFFFF
+            pairs.append((left, right ^ generator.choice((0, 0x80000000))))
+        return pairs
+
+    def test_memcpy(self):
+        import random
+        from unicorn.m68k_const import UC_M68K_REG_A0
+        generator = random.Random(7)
+        source_base, destination_base = 0x20000, 0x40000
+        for source_offset in range(4):
+            for destination_offset in range(4):
+                for size in (0, 1, 2, 3, 4, 5, 31, 32, 33, 64, 97, 320, 1031):
+                    data = bytes(generator.getrandbits(8) for _ in range(size + 8))
+                    self.cpu.mem_write(source_base, data)
+                    self.cpu.mem_write(destination_base, bytes(size + 8))
+                    source = source_base + source_offset
+                    destination = destination_base + destination_offset
+                    result, _ = self.call("memcpy", destination, source, size)
+                    copied = bytes(self.cpu.mem_read(destination_base, size + 8))
+                    expected = bytearray(size + 8)
+                    expected[destination_offset:destination_offset + size] = data[source_offset:source_offset + size]
+                    self.assertEqual(copied, bytes(expected), "%d to %d, %d bytes" % (source_offset, destination_offset, size))
+                    self.assertEqual(result, destination)
+                    self.assertEqual(self.cpu.reg_read(UC_M68K_REG_A0), destination)
+
+    def test_mulsf3_matches_compiler_rt(self):
+        self.compare("mulsf3")
+
+    def test_divsf3_matches_compiler_rt(self):
+        self.compare("divsf3")
+
+    def test_addsf3_matches_compiler_rt(self):
+        self.compare("addsf3")
+        self.compare("addsf3", self.close_pairs(30000))
+
+    def test_subsf3_matches_compiler_rt(self):
+        self.compare("subsf3")
+        self.compare("subsf3", self.close_pairs(30000))
 
 
 if __name__ == "__main__":
