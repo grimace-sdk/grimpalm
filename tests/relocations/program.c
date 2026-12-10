@@ -1,4 +1,6 @@
 #include <PalmOS.h>
+#include <stdlib.h>
+#include <string.h>
 
 typedef struct entry {
     const char *name;
@@ -40,6 +42,10 @@ UInt32 PilotMain(UInt16 command, MemPtr commandParameters, UInt16 launchFlags) {
     const entry *chosen = &constant_entries[command & 1];
     chosen->action();
     mutable_entries[0].action();
-    sink = filler[command] + (UInt32)names[command % 3] + (UInt32)greeting + (UInt32)table_end + (UInt32)constant_table[1];
+    UInt8 *buffer = malloc(338 + command);
+    memset(buffer, 0x5a, 338 + command);
+    sink = buffer[command];
+    free(buffer);
+    sink += filler[command] + (UInt32)names[command % 3] + (UInt32)greeting + (UInt32)table_end + (UInt32)constant_table[1];
     return (UInt32)*chosen->counter + (UInt32)mutable_entries[0].name[0];
 }

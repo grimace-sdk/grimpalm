@@ -25,6 +25,7 @@ EMULATION_STATE = HOOK_PAGE + 0x800
 RESOURCES = 0x10000000
 RESOURCE_SLOT = 0x10000
 DYNAMIC_HEAP = 0x20000000
+CHUNK_GUARD = b"\xa5"
 DYNAMIC_HEAP_SIZE = 0x01000000
 STORAGE_HEAP = 0x30000000
 STORAGE_HEAP_SIZE = 0x00400000
@@ -141,6 +142,7 @@ class FakePalm:
             self.handles[slot + RESOURCE_SLOT - 4] = slot
             slot += RESOURCE_SLOT
         self.heap_next = DYNAMIC_HEAP
+        self.chunk_offset = 2 if (b"ARMC", 1) not in self.resources else 4
         self.storage_next = STORAGE_HEAP
         self.chunks = {}
         self.features = {}
@@ -182,24 +184,36 @@ class FakePalm:
         return bytes(self.unicorn.mem_read(address, size))
 
     def allocate(self, size, storage=False):
-        size = (size + 7) & ~7
+        padded = (size + 7) & ~7
         if storage:
             address = self.storage_next
-            self.storage_next += size + 8
+            self.storage_next += padded + 8
             if self.storage_next > STORAGE_HEAP + STORAGE_HEAP_SIZE:
                 return 0
-        else:
-            address = self.heap_next + 4
-            self.heap_next += size + 8
-            if self.heap_next > DYNAMIC_HEAP + self.heap_limit:
-                self.heap_next -= size + 8
-                return 0
-        self.chunks[address] = (size, storage)
+            self.chunks[address] = (padded, storage)
+            return address
+        address = self.heap_next + self.chunk_offset
+        self.heap_next += padded + 8
+        if self.heap_next > DYNAMIC_HEAP + self.heap_limit:
+            self.heap_next -= padded + 8
+            return 0
+        guard_size = padded + 8 - self.chunk_offset - size
+        self.unicorn.mem_write(address + size, CHUNK_GUARD * guard_size)
+        self.chunks[address] = (size, storage, guard_size)
         return address
+
+    def check_guard(self, address):
+        size, storage = self.chunks[address][:2]
+        if storage:
+            return
+        guard_size = self.chunks[address][2]
+        if self.read(address + size, guard_size) != CHUNK_GUARD * guard_size:
+            raise FakePalmError("a write ran past the end of the %d byte chunk at 0x%x" % (size, address))
 
     def free(self, address):
         if address not in self.chunks:
             raise FakePalmError("MemChunkFree of 0x%x, which is not a chunk" % address)
+        self.check_guard(address)
         del self.chunks[address]
         return 0
 
@@ -653,6 +667,8 @@ class FakePalm:
             raise FakePalmError("the 68k stack was not balanced")
         if not self.exited:
             raise FakePalmError("the 68k code did not call SysAppExit")
+        for address in self.chunks:
+            self.check_guard(address)
         leaked = set(self.chunks) - set(live_before)
         if native_68k and leaked:
             raise FakePalmError("%d chunks were not freed" % len(leaked))
@@ -682,6 +698,8 @@ class FakePalm:
             raise FakePalmError("r9 was not restored")
         if self.unicorn.reg_read(UC_ARM_REG_SP) != STACK_TOP - 68:
             raise FakePalmError("the stack was not balanced")
+        for address in self.chunks:
+            self.check_guard(address)
         leaked = set(self.chunks) - set(live_before)
         if leaked:
             raise FakePalmError("%d chunks were not freed" % len(leaked))

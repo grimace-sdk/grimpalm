@@ -7,6 +7,11 @@
 
 #define SMALL_ALLOCATION_LIMIT 65000
 #define ALIGNMENT 8
+#ifdef __m68k__
+#define CHUNK_ALIGNMENT 2
+#else
+#define CHUNK_ALIGNMENT 4
+#endif
 
 typedef struct allocation {
     struct allocation *next;
@@ -31,7 +36,7 @@ void *malloc(size_t size) {
     if (size > 0x7FFFFFF0u - sizeof(allocation) - ALIGNMENT) {
         return 0;
     }
-    size_t total = size + sizeof(allocation) + ALIGNMENT - 4;
+    size_t total = size + sizeof(allocation) + ALIGNMENT - CHUNK_ALIGNMENT;
     void *chunk = allocate_chunk(total);
     if (!chunk) {
         return 0;
